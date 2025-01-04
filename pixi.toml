@@ -1,0 +1,21 @@
+[workspace]
+name = "roady"
+version = "0.1.0"
+description = "Highway driving stack: RRT* over Dubins paths, Stanley steering, ray-based ACC, in a dense-traffic road sim"
+channels = ["conda-forge"]
+platforms = ["linux-64", "osx-arm64"]
+exclude-newer = "2025-01-03"
+
+[dependencies]
+python = "==3.12.8"
+numpy = "==2.2.1"
+scipy = "==1.14.1"
+matplotlib = "==3.10.0"
+pytest = "==8.3.4"
+
+[pypi-dependencies]
+roady = { path = ".", editable = true }
+
+[tasks]
+demo = "python -m roady.cli demo"
+test = "pytest -q"
