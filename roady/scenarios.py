@@ -1,0 +1,120 @@
+import numpy as np
+
+from roady.agent import Route
+from roady.road import LANE_WIDTH, Lane, Road
+from roady.rrt_star import PlannerConfig
+from roady.sim import Scenario
+from roady.traffic import Driver, TrafficCar
+
+W = LANE_WIDTH
+
+
+def main_lane(i: int, **kwargs) -> Lane:
+    return Lane(id=i, offset=[(0.0, (i + 0.5) * W)], **kwargs)
+
+
+class TrafficBuilder:
+    def __init__(self, seed: int):
+        self.rng = np.random.default_rng(seed)
+        self.cars: list[TrafficCar] = []
+        self.next_id = 0
+
+    def car(self, lane, s, v, v0=None, truck=False, stopped=False, register=True, **driver):
+        rng = self.rng
+        length, width = (12.0, 2.5) if truck else (rng.uniform(4.3, 4.9), rng.uniform(1.8, 1.95))
+        drv = Driver(
+            v0=v0 or v * rng.uniform(1.0, 1.08), T=rng.uniform(1.0, 1.4), cooperative=rng.random() < 0.5, **driver
+        )
+        if truck:
+            drv.a_max, drv.T = 0.9, 1.6
+        car = TrafficCar(self.next_id, lane, s, 0.0 if stopped else v, drv, length, width)
+        car.kind = "truck" if truck else "car"
+        car.stopped = stopped
+        self.next_id += 1
+        if register:
+            self.cars.append(car)
+        return car
+
+    def stream(self, lane, s_from, s_to, v, spacing, keep_clear=(), truck_ratio=0.0, jitter=0.35, spread=0.05):
+        s = s_from + self.rng.uniform(0, spacing)
+        while s < s_to:
+            if all(abs(s - c) > r for c, r in keep_clear):
+                self.car(lane, s, v * self.rng.uniform(1 - spread, 1 + spread), truck=self.rng.random() < truck_ratio)
+            s += spacing * self.rng.uniform(1 - jitter, 1 + jitter)
+
+
+def exit_weave(seed: int = 3) -> Scenario:
+    lanes = [main_lane(i) for i in range(4)]
+    lanes.append(
+        Lane(
+            id=10,
+            offset=[(0.0, -0.5 * W), (700.0, -0.5 * W), (830.0, -26.0)],
+            s_start=560.0,
+            s_end=900.0,
+            taper_in=50.0,
+            kind="exit",
+        )
+    )
+    road = Road(
+        [(150, 0.0), (80, 1 / 900), (250, 1 / 900), (80, 0.0), (200, 0.0), (80, -1 / 1200), (300, -1 / 1200)],
+        lanes,
+        33.0,
+    )
+    t = TrafficBuilder(seed)
+    speeds = [20.0, 22.5, 25.0, 27.0]
+    for lane, v in enumerate(speeds):
+        clear = [(300.0, 22.0)] if lane == 3 else [(300.0, 7.0)]
+        t.stream(lane, 0.0, 1150.0, v, spacing=34.0, keep_clear=clear, truck_ratio=0.12 if lane == 0 else 0.0)
+    return Scenario(
+        name="exit_weave",
+        title="Weave across four lanes to the exit",
+        subtitle="Dense traffic, 300 m to cross four lanes and catch the exit",
+        road=road,
+        route=Route(cruise_speed=27.0, target_lane=10),
+        ego_lane=3,
+        ego_s=300.0,
+        ego_v=26.0,
+        cars=t.cars,
+        finish_s=800.0,
+        finish_lane=10,
+        duration=45.0,
+        seed=seed,
+    )
+
+
+def ramp_merge(seed: int = 7) -> Scenario:
+    lanes = [main_lane(i) for i in range(3)]
+    lanes.append(
+        Lane(
+            id=10,
+            offset=[(0.0, -32.0), (230.0, -0.5 * W)],
+            s_start=0.0,
+            s_end=340.0,
+            taper_out=60.0,
+            taper_side=1,
+            dead_end=True,
+            kind="ramp",
+        )
+    )
+    road = Road([(260, 0.0), (90, 1 / 700), (200, 1 / 700), (90, 0.0), (400, 0.0)], lanes, 30.0)
+    t = TrafficBuilder(seed)
+    for lane, v, spacing in ((0, 19.0, 26.0), (1, 22.5, 32.0), (2, 25.5, 38.0)):
+        t.stream(lane, 0.0, 1050.0, v, spacing=spacing, truck_ratio=0.15 if lane == 0 else 0.0)
+    t.car(10, 70.0, 16.0, v0=19.0)
+    return Scenario(
+        name="ramp_merge",
+        title="Merge from a short on-ramp",
+        subtitle="Zipper into a packed right lane before the ramp runs out",
+        road=road,
+        route=Route(cruise_speed=26.0),
+        ego_lane=10,
+        ego_s=20.0,
+        ego_v=15.0,
+        cars=t.cars,
+        finish_s=650.0,
+        duration=45.0,
+        seed=seed,
+    )
+
+
+SCENARIOS = {f.__name__: f for f in (exit_weave, ramp_merge)}
