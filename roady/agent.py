@@ -1,0 +1,280 @@
+"""Behaviour layer: lane selection, gap seeking and lane changes on top of RRT*, Stanley and ACC."""
+
+from dataclasses import dataclass
+from enum import Enum
+
+import numpy as np
+
+from roady.cruise_control import AccDebug, AdaptiveCruiseControl
+from roady.geometry import wrap_angle
+from roady.prediction import Forecast, SeenVehicle
+from roady.road import Road
+from roady.rrt_star import PlannerConfig, PlanResult, RRTStar, SpeedProfile, lane_pose
+from roady.stanley import StanleyController, StanleyDebug
+from roady.vehicle import BicycleState, Command, VehicleParams
+
+
+class Behavior(str, Enum):
+    KEEP_LANE = "keep lane"
+    SEEK_GAP = "seek gap"
+    CHANGE_LANE = "change lane"
+
+
+@dataclass
+class Route:
+    cruise_speed: float
+    target_lane: int | None = None
+
+
+@dataclass
+class Gap:
+    lane: int
+    s_rear: float
+    s_front: float
+    speed: float
+
+
+@dataclass
+class Telemetry:
+    behavior: Behavior
+    reason: str
+    lane: int
+    target_lane: int | None
+    path: np.ndarray
+    maneuver: np.ndarray | None
+    plan: PlanResult | None
+    plan_time: float
+    stanley: StanleyDebug
+    acc: AccDebug
+    gap: Gap | None
+    v_desired: float
+
+
+class Agent:
+    def __init__(
+        self,
+        road: Road,
+        params: VehicleParams,
+        route: Route,
+        planner: PlannerConfig | None = None,
+        seed: int = 0,
+        plan_period: float = 0.3,
+        stopped_lookahead: float = 160.0,
+        dead_end_lookahead: float = 400.0,
+        overtake_margin: float = 2.0,
+    ):
+        self.road = road
+        self.params = params
+        self.route = route
+        self.planner = RRTStar(road, params, planner, seed)
+        self.stanley = StanleyController(params)
+        self.acc = AdaptiveCruiseControl(params)
+        self.plan_period = plan_period
+        self.stopped_lookahead = stopped_lookahead
+        self.dead_end_lookahead = dead_end_lookahead
+        self.overtake_margin = overtake_margin
+
+        self.behavior = Behavior.KEEP_LANE
+        self.reason = "cruise"
+        self.lane: int | None = None
+        self.target: int | None = None
+        self.path_lane: int | None = None
+        self.maneuver: np.ndarray | None = None
+        self.maneuver_end = 0
+        self.last_plan: PlanResult | None = None
+        self.last_plan_time = -np.inf
+        self.next_plan_time = 0.0
+        self.cooldown_until = 0.0
+        self.gap: Gap | None = None
+        self.corridor: list[int] = []
+        self.profile = SpeedProfile(route.cruise_speed, route.cruise_speed)
+        self.commit_until = 0.0
+        self.committed: int | None = None
+
+    def act(self, time: float, ego: BicycleState, vehicles: list[SeenVehicle], dt: float):
+        road = self.road
+        forecast = Forecast(road, vehicles)
+        (s,), (d,) = road.frenet(np.array([ego.x, ego.y]))
+        found = road.lane_at(s, d)
+        if found is not None:
+            self.lane = found.id
+        elif self.lane is None:
+            self.lane = min(road.lanes_at(s), key=lambda l: abs(float(l.center(s)) - d)).id
+
+        if self.behavior == Behavior.CHANGE_LANE:
+            self._supervise_change(time, ego, s, d, forecast)
+        v_desired = min(self.route.cruise_speed, road.speed_limit)
+        if self.behavior in (Behavior.KEEP_LANE, Behavior.SEEK_GAP):
+            self._follow_lane(self.lane)
+            desired, self.reason = self.desired_lane(time, s, self.lane, forecast)
+            if desired == self.lane:
+                self.behavior, self.target, self.gap = Behavior.KEEP_LANE, None, None
+            else:
+                self.behavior, self.target = Behavior.SEEK_GAP, desired
+                v_desired, self.gap = self.gap_speed(s, self.target, forecast)
+                if time >= self.next_plan_time:
+                    v_goal = self.gap.speed if self.gap is not None else ego.v
+                    self._plan(time, ego, SpeedProfile(ego.v, min(v_goal, v_desired + 3.0)), forecast)
+        if self.behavior == Behavior.CHANGE_LANE:
+            v_desired = float(self.profile.speed_at(time - self.last_plan_time))
+        ddelta, stanley_debug = self.stanley.command(ego, dt)
+        acc, acc_debug = self.acc.command(
+            ego, road, self.stanley.path, stanley_debug.index, forecast, v_desired, self._stop_distance(s)
+        )
+        telemetry = Telemetry(
+            behavior=self.behavior,
+            reason=self.reason,
+            lane=self.lane,
+            target_lane=self.target,
+            path=self.stanley.path,
+            maneuver=self.maneuver if self.behavior == Behavior.CHANGE_LANE else None,
+            plan=self.last_plan,
+            plan_time=self.last_plan_time,
+            stanley=stanley_debug,
+            acc=acc_debug,
+            gap=self.gap if self.behavior == Behavior.SEEK_GAP else None,
+            v_desired=v_desired,
+        )
+        return Command(acc, ddelta), telemetry
+
+    def desired_lane(self, time: float, s: float, lane_id: int, forecast: Forecast) -> tuple[int, str]:
+        road = self.road
+        if self.route.target_lane is not None and lane_id != self.route.target_lane:
+            target = road.lanes[self.route.target_lane]
+            s_ref = max(s, target.s_start + target.taper_in)
+            side = int(np.sign(float(target.center(s_ref)) - float(road.lanes[lane_id].center(s_ref))))
+            nb = road.neighbor(lane_id, s, side)
+            if nb is not None and float(nb.width(s + 10.0)) > 0.9 * nb.width_nominal:
+                return nb.id, "exit route"
+            return lane_id, "wait for exit lane"
+
+        blocked = self.blocked_distance(s, lane_id, forecast)
+        if np.isfinite(blocked):
+            options = []
+            for side in (1, -1):
+                nb = road.neighbor(lane_id, s, side)
+                if nb is None or nb.kind == "exit":
+                    continue
+                options.append((self.blocked_distance(s, nb.id, forecast), nb.id))
+            options = [o for o in options if o[0] > blocked + 50.0]
+            if options:
+                why = "lane ends" if road.lanes[lane_id].dead_end else "stopped vehicle"
+                return max(options)[1], why
+
+        if time < self.commit_until:
+            sides = [road.neighbor(lane_id, s, side) for side in (-1, 1)]
+            if any(nb is not None and nb.id == self.committed for nb in sides):
+                return self.committed, "overtake"
+        if self.route.target_lane is None and time >= self.cooldown_until:
+            v_here = self.lane_flow(s, lane_id, forecast)
+            if v_here < self.route.cruise_speed - self.overtake_margin:
+                best, best_v = lane_id, v_here + self.overtake_margin
+                for side in (1, -1):
+                    nb = road.neighbor(lane_id, s, side)
+                    if nb is None or nb.kind != "main" or np.isfinite(self.blocked_distance(s, nb.id, forecast)):
+                        continue
+                    v_nb = self.lane_flow(s, nb.id, forecast)
+                    far = road.neighbor(nb.id, s, side)
+                    if far is not None and far.kind == "main" and v_nb >= v_here - 1.0:
+                        v_nb = max(v_nb, self.lane_flow(s, far.id, forecast) - 1.0)
+                    if v_nb > best_v:
+                        best, best_v = nb.id, v_nb
+                if best != lane_id:
+                    self.committed, self.commit_until = best, time + 4.0
+                    return best, "overtake"
+        return lane_id, "cruise"
+
+    def blocked_distance(self, s: float, lane_id: int, forecast: Forecast) -> float:
+        lane = self.road.lanes[lane_id]
+        dist = lane.usable_end - s if lane.dead_end and lane.usable_end - s < self.dead_end_lookahead else np.inf
+        idx = forecast.in_lane(self.road, lane_id, (s, s + self.stopped_lookahead))
+        for k in idx:
+            if forecast.vehicles[k].v < 0.5:
+                dist = min(dist, forecast.s0[k] - s)
+        return dist
+
+    def lane_flow(self, s: float, lane_id: int, forecast: Forecast, lookahead: float = 90.0) -> float:
+        """Speed the ego could hold in a lane: leaders slow it down more the closer they are."""
+        cruise = self.route.cruise_speed
+        idx = forecast.in_lane(self.road, lane_id, (s + 2.0, s + lookahead))
+        if len(idx) == 0:
+            return cruise
+        reachable = forecast.vs[idx] + 0.2 * np.maximum(forecast.s0[idx] - s - 25.0, 0.0)
+        return float(min(cruise, reachable.min()))
+
+    def gap_speed(self, s: float, lane_id: int, forecast: Forecast) -> tuple[float, Gap | None]:
+        """Speed that aligns the ego with the most reachable gap in the target lane."""
+        cruise = min(self.route.cruise_speed, self.road.speed_limit)
+        idx = forecast.in_lane(self.road, lane_id, (s - 120.0, s + 160.0))
+        cars = sorted((forecast.s0[k], forecast.vs[k], forecast.length[k]) for k in idx)
+        rear = [(s - 400.0, cruise, 0.0)] + cars
+        front = cars + [(s + 400.0, cruise, 0.0)]
+        best, best_cost = None, np.inf
+        for (sr, vr, lr), (sf, vf, lf) in zip(rear, front):
+            speed = 0.5 * (vr + vf) if lr and lf else (vr if lr else vf)
+            need = self.params.length + 2 * (2.0 + 0.45 * speed) + 4.0
+            if sf - sr - (lr + lf) / 2 < need:
+                continue
+            lo = sr + lr / 2 + self.params.length / 2 + 2.0 + 0.45 * speed
+            hi = sf - lf / 2 - self.params.length / 2 - 2.0 - 0.45 * speed
+            aim = float(np.clip(s, lo, hi))
+            cost = abs(aim - s)
+            if cost < best_cost:
+                best_cost, best = cost, Gap(lane_id, sr + lr / 2, sf - lf / 2, speed)
+                best_aim = aim
+        if best is None:
+            flow = np.mean([c[1] for c in cars]) if cars else cruise
+            return float(min(flow - 2.0, cruise)), None
+        v = np.clip(best.speed + 0.35 * (best_aim - s), best.speed - 6.0, best.speed + 4.0)
+        return float(np.clip(v, 0.0, cruise * 1.1)), best
+
+    def _stop_distance(self, s: float) -> float:
+        lane = self.road.lanes[self.path_lane] if self.behavior != Behavior.CHANGE_LANE else None
+        if lane is None or not lane.dead_end:
+            return np.inf
+        return max(lane.usable_end - s - self.params.length / 2 - 2.0, 0.0)
+
+    def _follow_lane(self, lane_id: int):
+        if self.path_lane != lane_id or self.stanley.path is None:
+            self.stanley.set_path(self.road.lanes[lane_id].path[:, :3])
+            self.path_lane = lane_id
+            self.maneuver = None
+
+    def _plan(self, time: float, ego: BicycleState, profile: SpeedProfile, forecast: Forecast) -> bool:
+        self.next_plan_time = time + self.plan_period
+        corridor = [self.lane, self.target]
+        result = self.planner.plan(ego.pose, profile, self.target, corridor, forecast)
+        self.last_plan, self.last_plan_time = result, time
+        if not result.success:
+            return False
+        self.stanley.set_path(result.path)
+        self.maneuver = result.maneuver
+        self.maneuver_end = len(result.maneuver)
+        self.corridor = corridor
+        self.profile = profile
+        self.path_lane = None
+        self.behavior = Behavior.CHANGE_LANE
+        return True
+
+    def _supervise_change(self, time: float, ego: BicycleState, s: float, d: float, forecast: Forecast):
+        target = self.road.lanes[self.target]
+        index = self.stanley.index or 0
+        centered = abs(d - float(target.center(s))) < 0.5
+        aligned = abs(float(wrap_angle(ego.psi - lane_pose(target, s)[2]))) < 0.05
+        if self.lane == self.target and (index >= self.maneuver_end - 3 or (centered and aligned)):
+            self.behavior, self.reason = Behavior.KEEP_LANE, "lane change done"
+            self.cooldown_until = time + 2.0
+            self.target, self.commit_until = None, 0.0
+            return
+        path = self.stanley.path[index:]
+        remaining = np.hypot(*np.diff(path[: max(self.maneuver_end - index, 2), :2], axis=0).T).sum()
+        profile = self.profile.restart(ego.v)
+        duration = float(profile.time_at(remaining)) + self.planner.config.continuation_time
+        keep = self.planner.config.keep_margin
+        if self.planner.path_is_clear(path, profile, self.corridor, forecast, duration, keep):
+            return
+        if self._plan(time, ego, profile, forecast):
+            self.reason = "replanned"
+            return
+        self.behavior, self.reason = Behavior.SEEK_GAP, "abort: gap closed"
+        self.maneuver = None
