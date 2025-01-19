@@ -117,4 +117,32 @@ def ramp_merge(seed: int = 7) -> Scenario:
     )
 
 
-SCENARIOS = {f.__name__: f for f in (exit_weave, ramp_merge)}
+def lane_closure(seed: int = 11) -> Scenario:
+    lanes = [main_lane(0), main_lane(1), main_lane(2, s_end=640.0, taper_out=90.0, taper_side=-1, dead_end=True)]
+    road = Road([(200, 0.0), (80, -1 / 800), (220, -1 / 800), (80, 0.0), (500, 0.0)], lanes, 30.0)
+    t = TrafficBuilder(seed)
+    truck_s = 360.0
+    t.car(1, truck_s, 0.0, truck=True, stopped=True)
+    t.car(1, truck_s - 16.0, 0.0, stopped=True)
+    t.stream(0, 0.0, 1050.0, 22.0, spacing=38.0, keep_clear=[(60.0, 8.0)], truck_ratio=0.15)
+    t.stream(1, 120.0, truck_s - 80.0, 21.0, spacing=45.0, keep_clear=[(60.0, 25.0)])
+    t.stream(1, truck_s + 40.0, 1050.0, 23.0, spacing=45.0)
+    t.stream(2, 0.0, 600.0, 24.0, spacing=40.0, keep_clear=[(60.0, 8.0)])
+    return Scenario(
+        name="lane_closure",
+        title="Broken-down truck and a lane drop",
+        subtitle="Centre lane blocked, left lane ends: everyone squeezes into one lane",
+        road=road,
+        route=Route(cruise_speed=25.0),
+        ego_lane=1,
+        ego_s=60.0,
+        ego_v=22.0,
+        cars=t.cars,
+        finish_s=760.0,
+        duration=50.0,
+        seed=seed,
+        planner=PlannerConfig(iterations=350),
+    )
+
+
+SCENARIOS = {f.__name__: f for f in (exit_weave, ramp_merge, lane_closure)}
