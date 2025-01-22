@@ -1,7 +1,9 @@
 import argparse
 import shutil
 from multiprocessing import Pool
+from pathlib import Path
 
+from roady.render import View, render_video, save_still
 from roady.scenarios import SCENARIOS
 from roady.sim import Simulation
 
@@ -19,24 +21,51 @@ def summary(name, outcome) -> str:
     )
 
 
-def _demo_one(name):
-    _, _, outcome = simulate(name)
+def _demo_one(job):
+    name, out = job
+    scenario, frames, outcome = simulate(name)
+    save_still(scenario, frames, outcome, int(len(frames) * 0.45), out / f"{name}.png")
     return summary(name, outcome)
 
 
 def demo(args):
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
     names = args.scenarios or list(SCENARIOS)
     with Pool(len(names)) as pool:
-        for line in pool.imap(_demo_one, names):
+        for line in pool.imap(_demo_one, [(name, out) for name in names]):
             print(line, flush=True)
+    print(f"stills written to {out}/")
+
+
+def render(args):
+    out, media = Path(args.out), Path(args.media)
+    out.mkdir(parents=True, exist_ok=True)
+    media.mkdir(parents=True, exist_ok=True)
+    for name in args.scenarios or SCENARIOS:
+        scenario, frames, outcome = simulate(name)
+        print(summary(name, outcome), flush=True)
+        tag = name if args.overlays == "full" else f"{name}_{args.overlays}"
+        view = View(overlays=args.overlays)
+        mp4 = render_video(scenario, frames, outcome, out / f"{tag}.mp4", view, workers=args.workers)
+        save_still(scenario, frames, outcome, int(len(frames) * 0.45), media / f"{tag}.png", view)
+        print(f"  -> {mp4}", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(prog="roady")
     sub = parser.add_subparsers(dest="command", required=True)
-    p = sub.add_parser("demo", help="simulate every scenario and print outcomes")
+    p = sub.add_parser("demo", help="simulate every scenario, print outcomes and save stills")
     p.add_argument("scenarios", nargs="*", choices=[*SCENARIOS, []])
+    p.add_argument("--out", default="out")
     p.set_defaults(func=demo)
+    p = sub.add_parser("render", help="render a 1080p mp4 per scenario")
+    p.add_argument("scenarios", nargs="*", choices=[*SCENARIOS, []])
+    p.add_argument("--out", default="out")
+    p.add_argument("--media", default="media")
+    p.add_argument("--overlays", default="full", choices=["full", "clean"])
+    p.add_argument("--workers", type=int, default=8)
+    p.set_defaults(func=render)
     args = parser.parse_args()
     args.func(args)
 
