@@ -22,9 +22,9 @@ class StanleyController:
     def __init__(
         self,
         params: VehicleParams,
-        gain: float = 0.9,
+        gain: float = 2.5,
         softening: float = 3.0,
-        preview_time: float = 0.25,
+        preview_time: float = 0.0,
         k_p: float = 5.0,
         k_d: float = 0.3,
     ):
@@ -63,8 +63,17 @@ class StanleyController:
         preview = min(i + int(round(self.preview_time * state.v)), len(self.path) - 1)
         heading_error = float(wrap_angle(self.path[preview, 2] - state.psi))
         delta = heading_error + np.arctan2(self.gain * cross_track, self.softening + state.v)
+        delta += np.arctan(self.params.wheelbase * self.curvature(i))
         delta = float(np.clip(delta, -self.params.delta_max, self.params.delta_max))
         return delta, StanleyDebug(front, nearest, cross_track, heading_error, delta, i)
+
+    def curvature(self, i: int, span: int = 3) -> float:
+        a, b = max(i - span, 0), min(i + span, len(self.path) - 1)
+        if b <= a:
+            return 0.0
+        dyaw = wrap_angle(self.path[b, 2] - self.path[a, 2])
+        ds = np.hypot(*(self.path[b, :2] - self.path[a, :2]))
+        return float(dyaw / max(ds, 1e-3))
 
     def command(self, state: BicycleState, dt: float) -> tuple[float, StanleyDebug]:
         delta_ref, debug = self.steering_reference(state)
