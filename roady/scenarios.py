@@ -35,6 +35,9 @@ class TrafficBuilder:
             self.cars.append(car)
         return car
 
+    def spawner(self, truck_ratio: float = 0.0):
+        return lambda lane, s, v: self.car(lane, s, v, truck=self.rng.random() < truck_ratio, register=False)
+
     def stream(self, lane, s_from, s_to, v, spacing, keep_clear=(), truck_ratio=0.0, jitter=0.35, spread=0.05):
         s = s_from + self.rng.uniform(0, spacing)
         while s < s_to:
@@ -75,6 +78,8 @@ def exit_weave(seed: int = 3) -> Scenario:
         ego_s=300.0,
         ego_v=26.0,
         cars=t.cars,
+        inflow={lane: (v, 34.0) for lane, v in enumerate(speeds)},
+        make_car=t.spawner(0.08),
         finish_s=800.0,
         finish_lane=10,
         duration=45.0,
@@ -111,6 +116,8 @@ def ramp_merge(seed: int = 7) -> Scenario:
         ego_s=20.0,
         ego_v=15.0,
         cars=t.cars,
+        inflow={0: (19.0, 26.0), 1: (22.5, 32.0), 2: (25.5, 38.0)},
+        make_car=t.spawner(0.1),
         finish_s=650.0,
         duration=45.0,
         seed=seed,
@@ -138,6 +145,8 @@ def lane_closure(seed: int = 11) -> Scenario:
         ego_s=60.0,
         ego_v=22.0,
         cars=t.cars,
+        inflow={0: (22.0, 38.0), 2: (24.0, 40.0)},
+        make_car=t.spawner(0.1),
         finish_s=760.0,
         duration=50.0,
         seed=seed,

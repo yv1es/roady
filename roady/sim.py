@@ -27,6 +27,8 @@ class Scenario:
     duration: float = 45.0
     seed: int = 0
     planner: PlannerConfig = field(default_factory=PlannerConfig)
+    inflow: dict[int, tuple[float, float]] = field(default_factory=dict)
+    make_car: object = None
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,8 @@ class Simulation:
             road,
             list(scenario.cars),
             np.random.default_rng(scenario.seed),
+            inflow=scenario.inflow,
+            make_car=scenario.make_car,
         )
         self.agent = Agent(road, self.params, scenario.route, scenario.planner, seed=scenario.seed)
         self.time = 0.0
@@ -152,6 +156,8 @@ class Simulation:
                 on_frame(frame)
 
             self.traffic.step(self.dt, self.time, body)
+            if len(frames) % 15 == 0:
+                self.traffic.maintain(s)
             self.ego = step_bicycle(self.ego, cmd, self.params, self.dt)
             self.time += self.dt
             speeds.append(self.ego.v)

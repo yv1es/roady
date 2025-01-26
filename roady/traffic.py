@@ -72,12 +72,49 @@ class TrafficModel:
     cars: list[TrafficCar]
     rng: np.random.Generator = field(default_factory=lambda: np.random.default_rng(0))
     max_decel: float = 9.0
+    inflow: dict[int, tuple[float, float]] = field(default_factory=dict)
+    make_car: object = None
 
     def __post_init__(self):
         for car in self.cars:
             car.d = float(self.road.lanes[car.lane].center(car.s))
             car.next_decision = float(self.rng.uniform(0.5, 1.5))
             self._update_pose(car)
+
+    def add(self, car: TrafficCar):
+        car.d = float(self.road.lanes[car.lane].center(car.s))
+        self._update_pose(car)
+        self.cars.append(car)
+
+    def maintain(self, ego_s: float, behind: float = 170.0, ahead: float = 210.0, forget: float = 260.0):
+        """Keep the neighbourhood of the ego populated: spawn out of view, forget cars far behind."""
+        for car in self.active():
+            if car.s < ego_s - forget:
+                car.finished = True
+        if self.make_car is None:
+            return
+        cars = self.active()
+        for lane_id, (speed, spacing) in self.inflow.items():
+            lane = self.road.lanes[lane_id]
+            for s_spawn in (ego_s - behind, ego_s + ahead):
+                if not lane.active(s_spawn, lane.width_nominal * 0.95) or s_spawn > lane.usable_end - 250.0:
+                    continue
+                near = [
+                    c
+                    for c in cars
+                    if abs(c.s - s_spawn) < spacing * self.rng.uniform(0.8, 1.2)
+                    and abs(c.d - float(lane.center(c.s))) < 2.5
+                ]
+                stopped_ahead = [
+                    c
+                    for c in cars
+                    if c.stopped and abs(c.d - float(lane.center(c.s))) < 2.0 and -10.0 < c.s - s_spawn < 120.0
+                ]
+                if near or stopped_ahead:
+                    continue
+                car = self.make_car(lane_id, s_spawn, speed * self.rng.uniform(0.95, 1.05))
+                car.next_decision = 0.0
+                self.add(car)
 
     def active(self) -> list[TrafficCar]:
         return [c for c in self.cars if not c.finished]
