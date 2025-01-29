@@ -154,4 +154,44 @@ def lane_closure(seed: int = 11) -> Scenario:
     )
 
 
-SCENARIOS = {f.__name__: f for f in (exit_weave, ramp_merge, lane_closure)}
+def curvy_overtake(seed: int = 5) -> Scenario:
+    lanes = [main_lane(i) for i in range(3)]
+    profile = [
+        (120, 0.0),
+        (90, 1 / 210),
+        (150, 1 / 210),
+        (150, -1 / 190),
+        (140, -1 / 190),
+        (150, 1 / 220),
+        (160, 1 / 220),
+        (110, 0.0),
+        (90, -1 / 200),
+        (160, -1 / 200),
+        (120, 0.0),
+        (300, 0.0),
+    ]
+    road = Road(profile, lanes, 36.0)
+    t = TrafficBuilder(seed)
+    blocking = [(0, 1), (1, 2), (0, 2), (0, 1), (1, 2), (0, 2), (0, 1), (1, 2), (0, 2), (0, 1)]
+    for k, pair in enumerate(blocking):
+        s, v = 130.0 + 110.0 * k, 17.5 + 0.3 * k
+        for lane in pair:
+            truck = lane == 0 and t.rng.random() < 0.6
+            t.car(lane, s + t.rng.uniform(-8.0, 8.0), v, v0=v, truck=truck, threshold=4.0)
+    return Scenario(
+        name="curvy_overtake",
+        title="Curvy three-lane highway at 110 km/h",
+        subtitle="S-bends down to 190 m radius, slaloming through rolling roadblocks",
+        road=road,
+        route=Route(cruise_speed=30.5),
+        ego_lane=1,
+        ego_s=40.0,
+        ego_v=27.0,
+        cars=t.cars,
+        finish_s=1350.0,
+        duration=60.0,
+        seed=seed,
+    )
+
+
+SCENARIOS = {f.__name__: f for f in (exit_weave, ramp_merge, lane_closure, curvy_overtake)}
