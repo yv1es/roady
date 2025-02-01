@@ -160,6 +160,64 @@ class Renderer:
         self.hud.set_xlim(0, w)
         self.hud.set_ylim(0, h)
         self.hud.axis("off")
+        self._setup_minimap()
+
+    def _setup_minimap(self):
+        road = self.scenario.road
+        start, end = road.ref.point_at(0.0), road.ref.point_at(road.length)
+        self.mini_angle = np.arctan2(*(end - start)[::-1])
+        self.mini_origin = start
+        self.mini = self.fig.add_axes([0.025, 0.085, 0.95, 0.13], facecolor="none")
+        self.mini.axis("off")
+        polys = [self._mini(poly) for _, poly in self.art.surfaces]
+        self.mini.add_collection(PolyCollection(polys, facecolors="#202833", edgecolors="#202833", linewidths=0.6))
+        edges = [self._mini(p) for _, p in self.art.solid]
+        self.mini.add_collection(LineCollection(edges, colors="#59657a", linewidths=0.6))
+        allp = np.vstack(polys)
+        lo, hi = allp.min(axis=0) - 10.0, allp.max(axis=0) + 10.0
+        box = (0.95 * self.view.px[0], 0.13 * self.view.px[1])
+        scale = max((hi[0] - lo[0]) / box[0], (hi[1] - lo[1]) / box[1])
+        mid = (lo + hi) / 2
+        self.mini.set_xlim(mid[0] - scale * box[0] / 2, mid[0] + scale * box[0] / 2)
+        self.mini.set_ylim(mid[1] - scale * box[1] / 2, mid[1] + scale * box[1] / 2)
+        sc = self.scenario
+        lane = road.lanes[sc.finish_lane] if sc.finish_lane is not None else None
+        if lane is not None:
+            s = lane.path[:, 3]
+            keep = s >= lane.s_start + lane.taper_in
+            p = self._mini(lane.path[keep, :2])
+            self.mini.plot(p[:, 0], p[:, 1], color=PALETTE["gap"], lw=2.0, alpha=0.6)
+        fin_lanes = road.lanes_at(min(sc.finish_s, road.length - 1))
+        if fin_lanes:
+            lo = min(float(l.center(sc.finish_s) - l.width(sc.finish_s) / 2) for l in fin_lanes)
+            hi = max(float(l.center(sc.finish_s) + l.width(sc.finish_s) / 2) for l in fin_lanes)
+            if lane is not None:
+                lo, hi = float(lane.center(sc.finish_s)) - 2.5, float(lane.center(sc.finish_s)) + 2.5
+            pts, _ = road.world(np.array([sc.finish_s, sc.finish_s]), np.array([lo - 3, hi + 3]))
+            p = self._mini(pts)
+            self.mini.plot(p[:, 0], p[:, 1], color=PALETTE["gap"], lw=2.5)
+        self.mini_dynamic = []
+
+    def _mini(self, pts):
+        c, s = np.cos(-self.mini_angle), np.sin(-self.mini_angle)
+        p = np.asarray(pts) - self.mini_origin
+        return np.stack([c * p[..., 0] - s * p[..., 1], s * p[..., 0] + c * p[..., 1]], axis=-1)
+
+    def _draw_minimap(self, f: Frame, i: int):
+        for artist in self.mini_dynamic:
+            artist.remove()
+        self.mini_dynamic = []
+        if f.cars:
+            p = self._mini(np.array([[c.x, c.y] for c in f.cars]))
+            colors = [PALETTE["stopped"] if c.stopped else "#8a97a8" for c in f.cars]
+            self.mini_dynamic.append(self.mini.scatter(p[:, 0], p[:, 1], s=4, c=colors, linewidths=0, zorder=3))
+        trail = self._mini(np.array([[g.ego.x, g.ego.y] for g in self.frames[: i + 1 : 3]]))
+        self.mini_dynamic += self.mini.plot(trail[:, 0], trail[:, 1], color=PALETTE["ego"], lw=1.4, alpha=0.6, zorder=4)
+        e = self._mini(np.array([f.ego.x, f.ego.y]))
+        self.mini_dynamic.append(
+            self.mini.scatter([e[0]], [e[1]], s=60, color=PALETTE["ego"], alpha=0.25, linewidths=0, zorder=5)
+        )
+        self.mini_dynamic.append(self.mini.scatter([e[0]], [e[1]], s=14, color=PALETTE["ego"], linewidths=0, zorder=6))
 
     def frame_rgb(self, i: int) -> np.ndarray:
         self.draw(i)
@@ -211,6 +269,7 @@ class Renderer:
         if full:
             self._draw_controllers(f, T)
         self._draw_hud(f, i)
+        self._draw_minimap(f, i)
 
     @staticmethod
     def _ground_dots(center, extent, spacing: float = 6.0):
