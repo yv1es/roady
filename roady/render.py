@@ -629,6 +629,48 @@ def render_video(
     return out_path
 
 
+def make_gif(mp4_path, gif_path, width: int = 960, fps: int = 15, start: float = 0.0, duration: float | None = None):
+    trim = ["-ss", str(start)] + (["-t", str(duration)] if duration else [])
+    vf = f"fps={fps},scale={width}:-1:flags=lanczos"
+    with tempfile.TemporaryDirectory() as tmp:
+        palette = os.path.join(tmp, "palette.png")
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-loglevel",
+                "error",
+                *trim,
+                "-i",
+                str(mp4_path),
+                "-vf",
+                f"{vf},palettegen=max_colors=128:stats_mode=diff",
+                palette,
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-loglevel",
+                "error",
+                *trim,
+                "-i",
+                str(mp4_path),
+                "-i",
+                palette,
+                "-lavfi",
+                f"{vf}[x];[x][1:v]paletteuse=dither=sierra2_4a:diff_mode=rectangle",
+                "-loop",
+                "0",
+                str(gif_path),
+            ],
+            check=True,
+        )
+    return gif_path
+
+
 def save_still(scenario, frames, outcome, index, png_path, view: View | None = None):
     r = Renderer(scenario, frames, outcome, view or View())
     plt.imsave(png_path, r.frame_rgb(index))

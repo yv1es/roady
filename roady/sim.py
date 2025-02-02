@@ -29,6 +29,7 @@ class Scenario:
     planner: PlannerConfig = field(default_factory=PlannerConfig)
     inflow: dict[int, tuple[float, float]] = field(default_factory=dict)
     make_car: object = None
+    highlight: tuple[float, float] = (0.0, 14.0)
 
 
 @dataclass(frozen=True)

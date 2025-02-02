@@ -83,6 +83,7 @@ def exit_weave(seed: int = 3) -> Scenario:
         finish_s=800.0,
         finish_lane=10,
         duration=45.0,
+        highlight=(0.0, 14.0),
         seed=seed,
     )
 
@@ -120,6 +121,7 @@ def ramp_merge(seed: int = 7) -> Scenario:
         make_car=t.spawner(0.1),
         finish_s=650.0,
         duration=45.0,
+        highlight=(6.0, 13.0),
         seed=seed,
     )
 
@@ -149,6 +151,7 @@ def lane_closure(seed: int = 11) -> Scenario:
         make_car=t.spawner(0.1),
         finish_s=760.0,
         duration=50.0,
+        highlight=(6.0, 14.0),
         seed=seed,
         planner=PlannerConfig(iterations=350),
     )
@@ -190,6 +193,7 @@ def curvy_overtake(seed: int = 5) -> Scenario:
         cars=t.cars,
         finish_s=1350.0,
         duration=60.0,
+        highlight=(7.0, 14.0),
         seed=seed,
     )
 

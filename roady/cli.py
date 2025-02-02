@@ -3,7 +3,7 @@ import shutil
 from multiprocessing import Pool
 from pathlib import Path
 
-from roady.render import View, render_video, save_still
+from roady.render import View, make_gif, render_video, save_still
 from roady.scenarios import SCENARIOS
 from roady.sim import Simulation
 
@@ -48,8 +48,12 @@ def render(args):
         tag = name if args.overlays == "full" else f"{name}_{args.overlays}"
         view = View(overlays=args.overlays)
         mp4 = render_video(scenario, frames, outcome, out / f"{tag}.mp4", view, workers=args.workers)
+        start, duration = scenario.highlight
+        make_gif(mp4, media / f"{tag}.gif", width=args.gif_width, fps=args.gif_fps, start=start, duration=duration)
+        if tag == args.hero:
+            make_gif(mp4, media / "hero.gif", width=800, fps=args.gif_fps, start=start + 2.0, duration=10.0)
         save_still(scenario, frames, outcome, int(len(frames) * 0.45), media / f"{tag}.png", view)
-        print(f"  -> {mp4}", flush=True)
+        print(f"  -> {mp4}, {media / f'{tag}.gif'}", flush=True)
 
 
 def main():
@@ -59,12 +63,15 @@ def main():
     p.add_argument("scenarios", nargs="*", choices=[*SCENARIOS, []])
     p.add_argument("--out", default="out")
     p.set_defaults(func=demo)
-    p = sub.add_parser("render", help="render a 1080p mp4 per scenario")
+    p = sub.add_parser("render", help="render 1080p mp4 + gif per scenario")
     p.add_argument("scenarios", nargs="*", choices=[*SCENARIOS, []])
     p.add_argument("--out", default="out")
     p.add_argument("--media", default="media")
     p.add_argument("--overlays", default="full", choices=["full", "clean"])
     p.add_argument("--workers", type=int, default=8)
+    p.add_argument("--gif-width", type=int, default=900)
+    p.add_argument("--gif-fps", type=int, default=12)
+    p.add_argument("--hero", default="exit_weave")
     p.set_defaults(func=render)
     args = parser.parse_args()
     args.func(args)
