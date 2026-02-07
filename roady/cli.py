@@ -1,5 +1,4 @@
 import argparse
-import shutil
 from multiprocessing import Pool
 from pathlib import Path
 

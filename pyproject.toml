@@ -9,3 +9,6 @@ requires-python = ">=3.11"
 
 [tool.setuptools]
 packages = ["roady"]
+
+[tool.ruff]
+line-length = 120
