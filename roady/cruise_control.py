@@ -101,7 +101,7 @@ class AdaptiveCruiseControl:
             debug.lead_id = other.id
         if stop_distance < gap:
             gap, lead_v, hit_point = stop_distance, 0.0, None
-        debug.rays = [ray[: int(np.searchsorted(np.cumsum(np.r_[0, np.hypot(*np.diff(ray, axis=0).T)]), gap)) + 1] for ray in rays]
+        debug.rays = [truncate(ray, gap) for ray in rays]
         debug.gap, debug.lead_speed, debug.hit = gap, lead_v, hit_point
 
         v = state.v
@@ -157,3 +157,8 @@ class AdaptiveCruiseControl:
         k_time, k_vehicle = np.argwhere(hit)[0]
         overlap = s[k_time] - s_o[k_time, k_vehicle] + (p.length + forecast.length[k_vehicle]) / 2
         return float(times[k_time]), int(k_vehicle), float(overlap)
+
+
+def truncate(polyline: np.ndarray, length: float) -> np.ndarray:
+    arc = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(polyline, axis=0).T))])
+    return polyline[: int(np.searchsorted(arc, length)) + 1]

@@ -239,7 +239,9 @@ class Renderer:
         ax.set_ylim(-v.height_m / 2, v.height_m / 2)
         center, heading = self.cam_center[i], self.cam_heading[i]
 
-        T = lambda p: _to_camera(p, center, heading)  # noqa: E731
+        def T(points):
+            return _to_camera(points, center, heading)
+
         dots = T(self._ground_dots(center, v.width_m))
         ax.scatter(dots[:, 0], dots[:, 1], s=2.5, color="#1d2530", linewidths=0, zorder=0)
         s_lo, s_hi = self.cam_s[i] - 0.5 * v.width_m - 30, self.cam_s[i] + v.width_m + 30
