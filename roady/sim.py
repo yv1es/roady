@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from roady.agent import Agent, Route, Telemetry
+from roady.agent import CALM, Agent, DrivingStyle, Route, Telemetry
 from roady.geometry import boxes_overlap, wrap_angle
 from roady.prediction import SeenVehicle
 from roady.road import Road
@@ -30,6 +30,7 @@ class Scenario:
     inflow: dict[int, tuple[float, float]] = field(default_factory=dict)
     make_car: object = None
     highlight: tuple[float, float] = (0.0, 14.0)
+    style: DrivingStyle = CALM
 
 
 @dataclass(frozen=True)
@@ -84,7 +85,9 @@ class Simulation:
             inflow=scenario.inflow,
             make_car=scenario.make_car,
         )
-        self.agent = Agent(road, self.params, scenario.route, scenario.planner, seed=scenario.seed)
+        self.agent = Agent(
+            road, self.params, scenario.route, scenario.planner, seed=scenario.seed, style=scenario.style
+        )
         self.time = 0.0
 
     def ego_body(self) -> tuple[Body, float]:

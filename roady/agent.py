@@ -1,6 +1,6 @@
 """Behaviour layer: lane selection, gap seeking and lane changes on top of RRT*, Stanley and ACC."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 
 import numpy as np
@@ -24,6 +24,31 @@ class Behavior(str, Enum):
 class Route:
     cruise_speed: float
     target_lane: int | None = None
+    target_from: float = -np.inf
+
+    def binding(self, s: float) -> bool:
+        return self.target_lane is not None and s >= self.target_from
+
+
+@dataclass(frozen=True)
+class DrivingStyle:
+    overtake_margin: float = 2.0
+    lane_change_cooldown: float = 2.0
+    time_headway: float = 1.3
+    plan_margin: float = 1.0
+    keep_margin: float = 0.6
+    lateral_accel: float = 2.5
+
+
+CALM = DrivingStyle()
+SPORTY = DrivingStyle(
+    overtake_margin=0.5,
+    lane_change_cooldown=0.3,
+    time_headway=0.8,
+    plan_margin=0.7,
+    keep_margin=0.45,
+    lateral_accel=3.5,
+)
 
 
 @dataclass
@@ -61,18 +86,25 @@ class Agent:
         plan_period: float = 0.3,
         stopped_lookahead: float = 160.0,
         dead_end_lookahead: float = 400.0,
-        overtake_margin: float = 2.0,
+        style: DrivingStyle = CALM,
     ):
         self.road = road
         self.params = params
         self.route = route
+        self.style = style
+        planner = replace(
+            planner or PlannerConfig(),
+            plan_margin=style.plan_margin,
+            keep_margin=style.keep_margin,
+            lateral_accel=style.lateral_accel,
+        )
         self.planner = RRTStar(road, params, planner, seed)
         self.stanley = StanleyController(params)
-        self.acc = AdaptiveCruiseControl(params)
+        self.acc = AdaptiveCruiseControl(params, time_headway=style.time_headway)
         self.plan_period = plan_period
         self.stopped_lookahead = stopped_lookahead
         self.dead_end_lookahead = dead_end_lookahead
-        self.overtake_margin = overtake_margin
+        self.overtake_margin = style.overtake_margin
 
         self.behavior = Behavior.KEEP_LANE
         self.reason = "cruise"
@@ -139,7 +171,7 @@ class Agent:
 
     def desired_lane(self, time: float, s: float, lane_id: int, forecast: Forecast) -> tuple[int, str]:
         road = self.road
-        if self.route.target_lane is not None and lane_id != self.route.target_lane:
+        if self.route.binding(s) and lane_id != self.route.target_lane:
             target = road.lanes[self.route.target_lane]
             s_ref = max(s, target.s_start + target.taper_in)
             side = int(np.sign(float(target.center(s_ref)) - float(road.lanes[lane_id].center(s_ref))))
@@ -165,7 +197,7 @@ class Agent:
             sides = [road.neighbor(lane_id, s, side) for side in (-1, 1)]
             if any(nb is not None and nb.id == self.committed for nb in sides):
                 return self.committed, "overtake"
-        if self.route.target_lane is None and time >= self.cooldown_until:
+        if not self.route.binding(s) and time >= self.cooldown_until:
             v_here = self.lane_flow(s, lane_id, forecast)
             if v_here < self.route.cruise_speed - self.overtake_margin:
                 best, best_v = lane_id, v_here + self.overtake_margin
@@ -263,7 +295,7 @@ class Agent:
         aligned = abs(float(wrap_angle(ego.psi - lane_pose(target, s)[2]))) < 0.05
         if self.lane == self.target and (index >= self.maneuver_end - 3 or (centered and aligned)):
             self.behavior, self.reason = Behavior.KEEP_LANE, "lane change done"
-            self.cooldown_until = time + 2.0
+            self.cooldown_until = time + self.style.lane_change_cooldown
             self.target, self.commit_until = None, 0.0
             return
         path = self.stanley.path[index:]
