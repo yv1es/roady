@@ -203,10 +203,9 @@ def curvy_overtake(seed: int = 5) -> Scenario:
 
 
 def overtake_exit(
-    seed: int = 28,
-    spacing: float = 72.0,
-    platoon: float = 0.3,
-    weavers: int = 6,
+    seed: int = 27,
+    spacing: float = 45.0,
+    weavers: int = 10,
     courtesy: float = 0.0,
     exit_from: float = 580.0,
 ) -> Scenario:
@@ -224,33 +223,49 @@ def overtake_exit(
     profile = [(100, 0.0), (80, 1 / 450), (160, 1 / 450), (140, -1 / 500), (160, -1 / 500), (80, 0.0), (500, 0.0)]
     road = Road(profile, lanes, 40.0)
     t = TrafficBuilder(seed, courtesy=courtesy)
-    # slow trucks keep right, mid-speed cars form rolling blocks, fast cars weave through on their own
-    slow = dict(threshold=4.0)
+    rng = t.rng
+    # slow trucks and cars keep right, mid-speed cars form rolling blocks, fast cars weave through everything
+    slow = dict(threshold=4.0, politeness=0.0)
     mid = dict(threshold=0.3, politeness=0.05)
-    fast = dict(threshold=0.1, politeness=0.0, T=0.9, a_max=2.4, b_safe=4.5)
-    groups = [(1,), (1, 2), (0, 1), (2,), (0, 2), (1,), (1, 2), (0, 1), (2,), (0, 1), (1, 2), (0,)]
-    for k, lanes_blocked in enumerate(groups):
-        s, v = 140.0 + spacing * k, 21.0 + 0.4 * k
-        for lane in lanes_blocked:
-            if lane == 0:
-                v_lane = v - t.rng.uniform(0.5, 2.0)
-                t.car(lane, s + t.rng.uniform(-6.0, 6.0), v_lane, v0=v_lane, truck=t.rng.random() < 0.6, **slow)
-                continue
-            v_car = v + t.rng.uniform(0.0, 2.5)
-            t.car(lane, s + t.rng.uniform(-6.0, 6.0), v_car, v0=v_car, **mid)
-            if t.rng.random() < platoon and t.free(lane, s + 30.0):
-                t.car(lane, s + 30.0 + t.rng.uniform(-3.0, 3.0), v_car, v0=v_car + 3.0, **fast)
-    for s in np.linspace(230.0, 230.0 + 3.0 * spacing * len(groups) / 4, weavers):
-        lane, s = int(t.rng.integers(1, 3)), s + t.rng.uniform(-10.0, 10.0)
-        if not t.free(lane, s, 25.0):
+    fast = dict(threshold=0.1, politeness=0.0, T=0.8, a_max=2.6, b_safe=4.5)
+
+    def slow_car(lane, s, v, register=True):
+        return t.car(lane, s, v, v0=v, truck=rng.random() < 0.55, register=register, **slow)
+
+    def mid_car(lane, s, v, register=True):
+        return t.car(lane, s, v, v0=v, register=register, **mid)
+
+    def fast_car(lane, s, v, register=True):
+        return t.car(lane, s, v, v0=v + 2.0, register=register, **fast)
+
+    lane_speed = {0: (17.0, 21.0), 1: (21.0, 25.0), 2: (23.0, 27.0)}
+    blocks = [(0, 1), (1, 2), (0, 2), (1,), (2,), (0, 1), (1, 2)]
+    s = 120.0
+    while s < 880.0:
+        for lane in blocks[int(rng.integers(len(blocks)))]:
+            pos, v = s + rng.uniform(-6.0, 6.0), rng.uniform(*lane_speed[lane])
+            if t.free(lane, pos):
+                (slow_car if lane == 0 else mid_car)(lane, pos, v)
+        s += spacing * rng.uniform(0.8, 1.2)
+    for pos in np.linspace(200.0, 820.0, weavers):
+        lane, pos = int(rng.integers(1, 3)), pos + rng.uniform(-10.0, 10.0)
+        if not t.free(lane, pos, 25.0):
             lane = 3 - lane
-        if not t.free(lane, s, 25.0):
-            continue
-        v_fast = t.rng.uniform(29.0, 32.0)
-        t.car(lane, s, v_fast, v0=v_fast + 2.0, **fast)
-    clear = [(c.s, 20.0) for c in t.cars if c.lane == 0]
-    t.stream(0, 900.0, 1300.0, 22.0, 45.0, keep_clear=clear, truck_ratio=0.3)
-    flows = {0: (22.0, 45.0)}
+        if t.free(lane, pos, 25.0):
+            fast_car(lane, pos, rng.uniform(30.0, 34.0))
+    for pos in np.arange(100.0, 1300.0, 45.0):
+        pos += rng.uniform(-8.0, 8.0)
+        if t.free(0, pos, 22.0):
+            slow_car(0, pos, rng.uniform(*lane_speed[0]))
+
+    def spawn(lane, s, v):
+        if lane == 0:
+            return slow_car(lane, s, v, register=False)
+        if rng.random() < (0.3 if lane == 1 else 0.6):
+            return fast_car(lane, s, rng.uniform(33.0, 38.0), register=False)
+        return mid_car(lane, s, rng.uniform(*lane_speed[lane]), register=False)
+
+    flows = {0: (19.0, 45.0), 1: (24.0, 60.0), 2: (30.0, 70.0)}
     return Scenario(
         name="overtake_exit",
         title="Sporty: weave through traffic, then take the exit",
@@ -262,13 +277,13 @@ def overtake_exit(
         ego_v=30.0,
         cars=t.cars,
         inflow=flows,
-        make_car=t.spawner(0.15),
+        make_car=spawn,
         finish_s=790.0,
         finish_lane=10,
         duration=40.0,
         seed=seed,
         style=SPORTY,
-        highlight=(2.5, 40.0),
+        highlight=(4.5, 40.0),
     )
 
 
