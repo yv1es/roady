@@ -44,8 +44,8 @@ STATE_COLORS = {"keep lane": "#5b8def", "seek gap": "#e8b04a", "change lane": "#
 
 @dataclass
 class View:
-    width_m: float = 84.0
-    ego_screen_x: float = 0.24
+    width_m: float = 64.0
+    ego_screen_x: float = 0.18
     px: tuple[int, int] = (1920, 1080)
     overlays: str = "full"
 
@@ -594,6 +594,9 @@ def render_video(
 ):
     view = view or View()
     lo, hi = span if span is not None else (0, len(frames))
+    hi = min(hi, len(frames))
+    if hi < len(frames):
+        outcome = None
     frames = frames[lo:hi] + [frames[hi - 1]] * int(hold * fps)
     renderer = Renderer(scenario, frames, outcome, view)
     _WORKER["renderer"] = renderer
@@ -631,7 +634,18 @@ def render_video(
     return out_path
 
 
-def make_gif(mp4_path, gif_path, width: int = 960, fps: int = 15, start: float = 0.0, duration: float | None = None):
+def make_gif(
+    mp4_path, gif_path, width: int = 960, fps: int = 15, start: float = 0.0, duration: float | None = None, max_mb=8.0
+):
+    """Palette-optimised looping GIF; shrinks the width until it fits the size budget."""
+    while True:
+        _encode_gif(mp4_path, gif_path, width, fps, start, duration)
+        if os.path.getsize(gif_path) <= max_mb * 1e6 or width <= 480:
+            return gif_path
+        width = int(width * 0.88) // 2 * 2
+
+
+def _encode_gif(mp4_path, gif_path, width, fps, start, duration):
     trim = ["-ss", str(start)] + (["-t", str(duration)] if duration else [])
     vf = f"fps={fps},scale={width}:-1:flags=lanczos"
     with tempfile.TemporaryDirectory() as tmp:

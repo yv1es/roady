@@ -46,12 +46,15 @@ def render(args):
         print(summary(name, outcome), flush=True)
         tag = name if args.overlays == "full" else f"{name}_{args.overlays}"
         view = View(overlays=args.overlays)
-        mp4 = render_video(scenario, frames, outcome, out / f"{tag}.mp4", view, workers=args.workers)
-        start, duration = scenario.highlight
-        make_gif(mp4, media / f"{tag}.gif", width=args.gif_width, fps=args.gif_fps, start=start, duration=duration)
+        fps = 30
+        start, duration = (0.0, scenario.duration) if args.full else scenario.highlight
+        span = (int(start * fps), int((start + duration) * fps))
+        mp4 = render_video(scenario, frames, outcome, out / f"{tag}.mp4", view, workers=args.workers, span=span)
+        make_gif(mp4, media / f"{tag}.gif", width=args.gif_width, fps=args.gif_fps)
         if tag == args.hero:
-            make_gif(mp4, media / "hero.gif", width=800, fps=args.gif_fps, start=start + 2.0, duration=10.0)
-        save_still(scenario, frames, outcome, int(len(frames) * 0.45), media / f"{tag}.png", view)
+            make_gif(mp4, media / "hero.gif", width=800, fps=args.gif_fps, start=1.0, duration=12.0)
+        middle = min((span[0] + span[1]) // 2, len(frames) - 1)
+        save_still(scenario, frames, outcome, middle, media / f"{tag}.png", view)
         print(f"  -> {mp4}, {media / f'{tag}.gif'}", flush=True)
 
 
@@ -62,7 +65,7 @@ def main():
     p.add_argument("scenarios", nargs="*", choices=[*SCENARIOS, []])
     p.add_argument("--out", default="out")
     p.set_defaults(func=demo)
-    p = sub.add_parser("render", help="render 1080p mp4 + gif per scenario")
+    p = sub.add_parser("render", help="render a 1080p highlight clip (mp4 + gif) per scenario")
     p.add_argument("scenarios", nargs="*", choices=[*SCENARIOS, []])
     p.add_argument("--out", default="out")
     p.add_argument("--media", default="media")
@@ -70,7 +73,8 @@ def main():
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--gif-width", type=int, default=900)
     p.add_argument("--gif-fps", type=int, default=12)
-    p.add_argument("--hero", default="exit_weave")
+    p.add_argument("--hero", default="overtake_exit")
+    p.add_argument("--full", action="store_true", help="render whole runs instead of highlight clips")
     p.set_defaults(func=render)
     args = parser.parse_args()
     args.func(args)
