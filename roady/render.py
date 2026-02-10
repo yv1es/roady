@@ -27,7 +27,7 @@ PALETTE = {
     "stopped": "#ff9f1c",
     "ego": "#2ee6d6",
     "ego_roof": "#139c92",
-    "tree": "#6f8cff",
+    "tree": "#86a0ff",
     "candidate": "#e8b04a",
     "path": "#ff4f9a",
     "stanley": "#ff6b6b",
@@ -307,23 +307,26 @@ class Renderer:
         if plan is not None:
             age = f.time - tel.plan_time
             grow = 0.35
-            fade = np.exp(-max(age - grow, 0.0) / 1.6)
+            raw = np.exp(-max(age - grow, 0.0) / 2.5)
+            fade = max(raw, 0.35)
             if plan.edges and fade > 0.03:
                 n_show = int(np.ceil(len(plan.edges) * min(age / grow, 1.0) + 1))
                 edges = [T(e) for _, e in plan.edges[:n_show]]
                 ax.add_collection(
-                    LineCollection(edges, colors=PALETTE["tree"], linewidths=0.9, alpha=0.55 * fade, zorder=4)
+                    LineCollection(edges, colors=PALETTE["tree"], linewidths=1.3, alpha=0.8 * fade, zorder=4)
                 )
                 ends = np.array([e[-1] for e in edges])
-                ax.scatter(ends[:, 0], ends[:, 1], s=5, color=PALETTE["tree"], alpha=0.8 * fade, zorder=4, linewidths=0)
-            if plan.candidates and fade > 0.03 and age > grow * 0.5:
+                ax.scatter(
+                    ends[:, 0], ends[:, 1], s=9, color=PALETTE["tree"], alpha=0.95 * fade, zorder=4, linewidths=0
+                )
+            if plan.candidates and raw > 0.03 and age > grow * 0.5:
                 cands = [T(c[:, :2]) for c in plan.candidates[:6]]
                 ax.add_collection(
                     LineCollection(
                         cands,
                         colors=PALETTE["candidate"],
                         linewidths=1.3,
-                        alpha=0.7 * fade,
+                        alpha=0.7 * raw,
                         linestyles=(0, (4, 3)),
                         zorder=5,
                     )
