@@ -24,7 +24,7 @@ pixi run test
 
 | | scenario | outcome |
 |---|---|---|
-| <img src="media/overtake_exit.gif" width="420"> | **Sporty overtake and exit.** The `SPORTY` driving style (130 km/h set speed, 0.8 s headway, tighter planner margins, short lane-change cooldown) weaves through slow trucks, rolling blocks of cars and faster cars that change lanes on their own. Nobody yields, so the ego has to find its own gaps, then cut across to the exit. | 6 lane changes, 100 km/h mean, exit in 26.2 s |
+| <img src="media/overtake_exit.gif" width="420"> | **Sporty overtake and exit.** The `SPORTY` driving style (130 km/h set speed, 0.8 s headway, tighter planner margins, short lane-change cooldown) cuts through dense mixed traffic: slow trucks and cars in the right lane, rolling blocks of mid-speed cars, and fast cars that weave through on their own. Nobody yields, so the ego has to find and force its own gaps, then cross to the exit. | 6 lane changes, 95 km/h mean, exit in 27.7 s |
 | <img src="media/exit_weave.gif" width="420"> | **Weave to the exit.** Start in the fast lane 300 m before the exit taper and cross four lanes of dense traffic. | 4 lane changes, 24.4 s |
 | <img src="media/ramp_merge.gif" width="420"> | **Short on-ramp.** Merge into a packed right lane before the acceleration lane runs out. | merged, 36.5 s to 650 m |
 | <img src="media/lane_closure.gif" width="420"> | **Breakdown and lane drop.** A stopped truck blocks the centre lane while the left lane ends; traffic zips into one lane. | 4 lane changes, no stop |
