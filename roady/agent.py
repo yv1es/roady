@@ -38,6 +38,8 @@ class DrivingStyle:
     plan_margin: float = 1.0
     keep_margin: float = 0.6
     lateral_accel: float = 2.5
+    gap_headway: float = 0.45
+    gap_buffer: float = 2.0
 
 
 CALM = DrivingStyle()
@@ -48,6 +50,8 @@ SPORTY = DrivingStyle(
     plan_margin=0.7,
     keep_margin=0.45,
     lateral_accel=3.5,
+    gap_headway=0.3,
+    gap_buffer=1.5,
 )
 
 
@@ -219,10 +223,14 @@ class Agent:
     def blocked_distance(self, s: float, lane_id: int, forecast: Forecast) -> float:
         lane = self.road.lanes[lane_id]
         dist = lane.usable_end - s if lane.dead_end and lane.usable_end - s < self.dead_end_lookahead else np.inf
-        idx = forecast.in_lane(self.road, lane_id, (s, s + self.stopped_lookahead))
-        for k in idx:
-            if forecast.vehicles[k].v < 0.5:
-                dist = min(dist, forecast.s0[k] - s)
+        idx = forecast.in_lane(self.road, lane_id, (s, s + self.stopped_lookahead + 30.0))
+        lane_s = forecast.s0[idx]
+        for k, s_k in zip(idx, lane_s):
+            if forecast.vehicles[k].v >= 0.5 or s_k > s + self.stopped_lookahead:
+                continue
+            # a stationary vehicle with free road ahead is an obstacle; one with a queue ahead is just traffic
+            if not np.any((lane_s > s_k + 1.0) & (lane_s < s_k + 25.0)):
+                dist = min(dist, s_k - s)
         return dist
 
     def lane_flow(self, s: float, lane_id: int, forecast: Forecast, lookahead: float = 90.0) -> float:
@@ -244,11 +252,12 @@ class Agent:
         best, best_cost = None, np.inf
         for (sr, vr, lr), (sf, vf, lf) in zip(rear, front):
             speed = 0.5 * (vr + vf) if lr and lf else (vr if lr else vf)
-            need = self.params.length + 2 * (2.0 + 0.45 * speed) + 4.0
+            buffer = self.style.gap_buffer + self.style.gap_headway * speed
+            need = self.params.length + 2 * buffer + 4.0
             if sf - sr - (lr + lf) / 2 < need:
                 continue
-            lo = sr + lr / 2 + self.params.length / 2 + 2.0 + 0.45 * speed
-            hi = sf - lf / 2 - self.params.length / 2 - 2.0 - 0.45 * speed
+            lo = sr + lr / 2 + self.params.length / 2 + buffer
+            hi = sf - lf / 2 - self.params.length / 2 - buffer
             aim = float(np.clip(s, lo, hi))
             cost = abs(aim - s)
             if cost < best_cost:
