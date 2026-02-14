@@ -146,9 +146,10 @@ def _place(local, x, y, psi):
 
 
 class Renderer:
-    def __init__(self, scenario: Scenario, frames: list[Frame], outcome: Outcome | None, view: View):
+    def __init__(self, scenario: Scenario, frames: list[Frame], outcome: Outcome | None, view: View, rates=None):
         self.scenario = scenario
         self.frames = frames
+        self.rates = rates if rates is not None else [1.0] * len(frames)
         self.outcome = outcome
         self.view = view
         self.art = RoadArt(scenario)
@@ -516,6 +517,17 @@ class Renderer:
                 hud.plot([x, x + 26], [44, 44], color=color, lw=3, solid_capstyle="round")
                 hud.text(x + 36, 44, label, color=PALETTE["muted"], fontsize=12.5, va="center")
                 x += 56 + 9.6 * len(label)
+        if self.rates[i] > 1.01:
+            hud.text(
+                w - 230,
+                44,
+                f"{self.rates[i]:g}x speed",
+                color=PALETTE["candidate"],
+                fontsize=13,
+                va="center",
+                ha="right",
+                family=mono,
+            )
         hud.text(
             w - 48,
             44,
@@ -594,14 +606,18 @@ def render_video(
     workers: int = 8,
     hold: float = 1.5,
     span=None,
+    playback=None,
 ):
+    """Render frames[span] to a 1080p mp4. `playback` lists (sim time, rate) breakpoints to fast-forward dull parts."""
     view = view or View()
     lo, hi = span if span is not None else (0, len(frames))
     hi = min(hi, len(frames))
     if hi < len(frames):
         outcome = None
-    frames = frames[lo:hi] + [frames[hi - 1]] * int(hold * fps)
-    renderer = Renderer(scenario, frames, outcome, view)
+    index, rates = playback_indices(frames, lo, hi, fps, playback)
+    rates += [1.0] * int(hold * fps)
+    frames = [frames[k] for k in index] + [frames[hi - 1]] * int(hold * fps)
+    renderer = Renderer(scenario, frames, outcome, view, rates)
     _WORKER["renderer"] = renderer
     n = len(frames)
     bounds = np.linspace(0, n, workers + 1).astype(int)
@@ -635,6 +651,22 @@ def render_video(
             check=True,
         )
     return out_path
+
+
+def playback_indices(frames, lo: int, hi: int, fps: int, playback=None):
+    """Frame indices for an output at `fps`, advancing sim time faster where the playback rate is above 1."""
+    if not playback:
+        return list(range(lo, hi)), [1.0] * (hi - lo)
+    dt = frames[1].time - frames[0].time
+    times, rates = [], []
+    t, t_end = frames[lo].time, frames[hi - 1].time
+    while t <= t_end + 1e-9:
+        rate = next((r for t0, r in reversed(playback) if t >= t0), 1.0)
+        times.append(t)
+        rates.append(rate)
+        t += rate / fps
+    index = [min(int(round((tt - frames[0].time) / dt)), hi - 1) for tt in times]
+    return index, rates
 
 
 def make_gif(

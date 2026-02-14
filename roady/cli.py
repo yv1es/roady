@@ -45,12 +45,16 @@ def render(args):
         scenario, frames, outcome = simulate(name)
         print(summary(name, outcome), flush=True)
         tag = name if args.overlays == "full" else f"{name}_{args.overlays}"
-        view = View(overlays=args.overlays)
+        view = View(width_m=scenario.view_width, overlays=args.overlays)
         fps = 30
         start, duration = (0.0, scenario.duration) if args.full else scenario.highlight
         span = (int(start * fps), int((start + duration) * fps))
-        mp4 = render_video(scenario, frames, outcome, out / f"{tag}.mp4", view, workers=args.workers, span=span)
-        make_gif(mp4, media / f"{tag}.gif", width=args.gif_width, fps=args.gif_fps)
+        playback = None if args.full else scenario.playback
+        mp4 = render_video(
+            scenario, frames, outcome, out / f"{tag}.mp4", view, workers=args.workers, span=span, playback=playback
+        )
+        gif_fps = args.gif_fps if duration <= 20.0 else min(args.gif_fps, 10)
+        make_gif(mp4, media / f"{tag}.gif", width=args.gif_width, fps=gif_fps)
         if tag == args.hero:
             make_gif(mp4, media / "hero.gif", width=800, fps=args.gif_fps, start=1.0, duration=12.0)
         middle = min((span[0] + span[1]) // 2, len(frames) - 1)
