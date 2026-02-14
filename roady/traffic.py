@@ -17,6 +17,7 @@ class Driver:
     b_safe: float = 3.5
     threshold: float = 0.25
     cooperative: bool = False
+    yield_below: float = np.inf
 
 
 @dataclass
@@ -30,6 +31,7 @@ class TrafficCar:
     width: float = 1.9
     kind: str = "car"
     stopped: bool = False
+    brake_until: float = -np.inf
     d: float = 0.0
     x: float = 0.0
     y: float = 0.0
@@ -74,6 +76,8 @@ class TrafficModel:
     max_decel: float = 9.0
     inflow: dict[int, tuple[float, float]] = field(default_factory=dict)
     make_car: object = None
+    slowdown: tuple[float, float, float, float] | None = None
+    slowdown_decel: float = 4.5
 
     def __post_init__(self):
         for car in self.cars:
@@ -173,8 +177,12 @@ class TrafficModel:
 
     def step(self, dt: float, time: float, ego: Body | None):
         bodies = self.bodies(ego)
+        if self.slowdown is not None and ego is not None and time >= self.slowdown[0]:
+            self._start_slowdown(time, ego)
         for car in self.active():
             car.acc = 0.0 if car.stopped else self._acceleration(car, bodies)
+            if time < car.brake_until:
+                car.acc = min(car.acc, -self.slowdown_decel if car.v > 0.6 else -car.v / dt)
             if not car.stopped and car.target_lane is None and time >= car.next_decision:
                 car.next_decision = time + float(self.rng.uniform(0.8, 1.4))
                 self._consider_lane_change(car, bodies)
@@ -194,6 +202,14 @@ class TrafficModel:
                 car.finished = True
                 continue
             self._update_pose(car)
+
+    def _start_slowdown(self, time: float, ego: Body):
+        """A sudden slowdown ahead: every car in a stretch in front of the ego brakes to a crawl, then drives on."""
+        _, hold, ahead_from, ahead_to = self.slowdown
+        for car in self.active():
+            if ahead_from < car.s - ego.s < ahead_to:
+                car.brake_until = time + hold
+        self.slowdown = None
 
     def _lane_d(self, car: TrafficCar) -> float:
         own = float(self.road.lanes[car.lane].center(car.s))
@@ -223,7 +239,7 @@ class TrafficModel:
             leaving = car.target_lane is not None and lane_id == car.lane
             gap, v_lead = self.leader(car.s, car.length, lane_id, bodies, car.id, lane_end=not leaving)
             acc = min(acc, idm(car.v, car.driver, gap, v_lead))
-        if car.driver.cooperative:
+        if car.driver.cooperative and car.v < car.driver.yield_below:
             acc = min(acc, self._courtesy(car, bodies))
         return float(np.clip(acc, -self.max_decel, car.driver.a_max))
 

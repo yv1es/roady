@@ -31,6 +31,9 @@ class Scenario:
     make_car: object = None
     highlight: tuple[float, float] = (0.0, 14.0)
     style: DrivingStyle = CALM
+    view_width: float = 64.0
+    slowdown: tuple[float, float, float, float] | None = None
+    playback: tuple[tuple[float, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -84,6 +87,7 @@ class Simulation:
             np.random.default_rng(scenario.seed),
             inflow=scenario.inflow,
             make_car=scenario.make_car,
+            slowdown=scenario.slowdown,
         )
         self.agent = Agent(
             road, self.params, scenario.route, scenario.planner, seed=scenario.seed, style=scenario.style
