@@ -14,9 +14,10 @@ def main_lane(i: int, **kwargs) -> Lane:
 
 
 class TrafficBuilder:
-    def __init__(self, seed: int, courtesy: float = 0.5):
+    def __init__(self, seed: int, courtesy: float = 0.5, yield_below: float = np.inf):
         self.rng = np.random.default_rng(seed)
         self.courtesy = courtesy
+        self.yield_below = yield_below
         self.cars: list[TrafficCar] = []
         self.next_id = 0
 
@@ -24,7 +25,7 @@ class TrafficBuilder:
         rng = self.rng
         length, width = (12.0, 2.5) if truck else (rng.uniform(4.3, 4.9), rng.uniform(1.8, 1.95))
         coop = rng.random() < self.courtesy
-        driver = {"T": rng.uniform(1.0, 1.4), **driver}
+        driver = {"T": rng.uniform(1.0, 1.4), "yield_below": self.yield_below, **driver}
         drv = Driver(v0=v0 or v * rng.uniform(1.0, 1.08), cooperative=coop, **driver)
         if truck:
             drv.a_max, drv.T = 0.9, 1.6
@@ -203,87 +204,82 @@ def curvy_overtake(seed: int = 5) -> Scenario:
 
 
 def overtake_exit(
-    seed: int = 27,
-    spacing: float = 45.0,
-    weavers: int = 10,
-    courtesy: float = 0.0,
-    exit_from: float = 580.0,
+    seed: int = 28,
+    gap: float = 1.0,
+    zipper: float = 0.5,
+    jam_at: float = 10.0,
+    hold: float = 7.0,
+    jam_ahead: tuple[float, float] = (45.0, 140.0),
+    exit_s: float = 640.0,
+    exit_from: float = 220.0,
 ) -> Scenario:
-    lanes = [main_lane(i) for i in range(3)]
+    """Dense five-lane traffic that is slower than the ego in every lane, a sudden short jam, then an exit."""
+    lanes = [main_lane(i) for i in range(5)]
     lanes.append(
         Lane(
             id=10,
-            offset=[(0.0, -0.5 * W), (880.0, -0.5 * W), (1010.0, -26.0)],
-            s_start=700.0,
-            s_end=1080.0,
+            offset=[(0.0, -0.5 * W), (exit_s + 120.0, -0.5 * W), (exit_s + 250.0, -26.0)],
+            s_start=exit_s,
+            s_end=exit_s + 320.0,
             taper_in=50.0,
             kind="exit",
         )
     )
-    profile = [(100, 0.0), (80, 1 / 450), (160, 1 / 450), (140, -1 / 500), (160, -1 / 500), (80, 0.0), (500, 0.0)]
-    road = Road(profile, lanes, 40.0)
-    t = TrafficBuilder(seed, courtesy=courtesy)
+    profile = [(100, 0.0), (80, 1 / 600), (200, 1 / 600), (100, -1 / 700), (160, -1 / 700), (80, 0.0), (700, 0.0)]
+    road = Road(profile, lanes, 36.0)
+    # nobody yields at speed; in the crawl of the jam some drivers let one car in (zipper merge)
+    t = TrafficBuilder(seed, courtesy=zipper, yield_below=5.0)
     rng = t.rng
-    # slow trucks and cars keep right, mid-speed cars form rolling blocks, fast cars weave through everything
-    slow = dict(threshold=4.0, politeness=0.0)
-    mid = dict(threshold=0.3, politeness=0.05)
     fast = dict(threshold=0.1, politeness=0.0, T=0.8, a_max=2.6, b_safe=4.5)
+    lane_v0 = (19.0, 21.0, 22.5, 24.0, 25.5)
 
-    def slow_car(lane, s, v, register=True):
-        return t.car(lane, s, v, v0=v, truck=rng.random() < 0.55, register=register, **slow)
+    def vehicle(lane, s, v=None, register=True):
+        """Slow trucks and slow cars, mid-speed cars per lane, and faster cars that weave (all slower than the ego)."""
+        r = rng.random()
+        if lane <= 1 and r < 0.3:
+            v0, truck, drv = rng.uniform(18.0, 21.0), True, dict(threshold=4.0, politeness=0.0)
+        elif r < 0.45:
+            v0, truck, drv = rng.uniform(17.0, 20.0), False, dict(threshold=0.5, politeness=0.1)
+        elif r < 0.7:
+            v0, truck, drv = rng.uniform(26.5, 29.0), False, fast
+        else:
+            v0, truck, drv = lane_v0[lane] + rng.uniform(-1.5, 1.5), False, dict(threshold=0.3, politeness=0.05)
+        v = v0 * rng.uniform(0.9, 1.0) if v is None else v
+        return t.car(lane, s, v, v0=v0, truck=truck, register=register, **drv)
 
-    def mid_car(lane, s, v, register=True):
-        return t.car(lane, s, v, v0=v, register=register, **mid)
-
-    def fast_car(lane, s, v, register=True):
-        return t.car(lane, s, v, v0=v + 2.0, register=register, **fast)
-
-    lane_speed = {0: (17.0, 21.0), 1: (21.0, 25.0), 2: (23.0, 27.0)}
-    blocks = [(0, 1), (1, 2), (0, 2), (1,), (2,), (0, 1), (1, 2)]
-    s = 120.0
-    while s < 880.0:
-        for lane in blocks[int(rng.integers(len(blocks)))]:
-            pos, v = s + rng.uniform(-6.0, 6.0), rng.uniform(*lane_speed[lane])
-            if t.free(lane, pos):
-                (slow_car if lane == 0 else mid_car)(lane, pos, v)
-        s += spacing * rng.uniform(0.8, 1.2)
-    for pos in np.linspace(200.0, 820.0, weavers):
-        lane, pos = int(rng.integers(1, 3)), pos + rng.uniform(-10.0, 10.0)
-        if not t.free(lane, pos, 25.0):
-            lane = 3 - lane
-        if t.free(lane, pos, 25.0):
-            fast_car(lane, pos, rng.uniform(30.0, 34.0))
-    for pos in np.arange(100.0, 1300.0, 45.0):
-        pos += rng.uniform(-8.0, 8.0)
-        if t.free(0, pos, 22.0):
-            slow_car(0, pos, rng.uniform(*lane_speed[0]))
+    for lane in range(5):
+        pos = rng.uniform(0.0, 20.0)
+        while pos < 1350.0:
+            near_ego = lane == 3 and abs(pos - 60.0) < 30.0
+            if not near_ego and t.free(lane, pos, 16.0):
+                vehicle(lane, pos)
+            pos += rng.uniform(34.0, 48.0) * gap
 
     def spawn(lane, s, v):
-        if lane == 0:
-            return slow_car(lane, s, v, register=False)
-        if rng.random() < (0.3 if lane == 1 else 0.6):
-            return fast_car(lane, s, rng.uniform(33.0, 38.0), register=False)
-        return mid_car(lane, s, rng.uniform(*lane_speed[lane]), register=False)
+        return vehicle(lane, s, register=False)
 
-    flows = {0: (19.0, 45.0), 1: (24.0, 60.0), 2: (30.0, 70.0)}
+    flows = {lane: (lane_v0[lane], 40.0 * gap) for lane in range(5)}
     return Scenario(
         name="overtake_exit",
-        title="Sporty: weave through traffic, then take the exit",
-        subtitle="Set speed 130 km/h, short headway, no courtesy from mixed-speed traffic",
+        title="Sporty: weave through dense traffic and a jam, then take the exit",
+        subtitle="Set speed 120 km/h, tight gaps, no courtesy at speed, a sudden jam before the exit",
         road=road,
-        route=Route(cruise_speed=36.0, target_lane=10, target_from=exit_from),
-        ego_lane=1,
+        route=Route(cruise_speed=33.3, target_lane=10, target_from=exit_s - exit_from),
+        ego_lane=3,
         ego_s=60.0,
-        ego_v=30.0,
+        ego_v=28.0,
         cars=t.cars,
         inflow=flows,
         make_car=spawn,
-        finish_s=790.0,
+        finish_s=exit_s + 80.0,
         finish_lane=10,
-        duration=40.0,
+        duration=50.0,
         seed=seed,
         style=SPORTY,
-        highlight=(4.5, 40.0),
+        highlight=(1.5, 48.0),
+        view_width=120.0,
+        slowdown=(jam_at, hold, *jam_ahead),
+        playback=((0.0, 1.75), (jam_at + 5.0, 1.0), (jam_at + 14.5, 1.75)),
     )
 
 
