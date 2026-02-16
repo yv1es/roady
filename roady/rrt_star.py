@@ -124,7 +124,8 @@ class RRTStar:
         t_start = time.perf_counter()
         self.profile = profile
         self.speed = max(profile.v0, profile.v1)
-        self.radius = self.turning_radius(min(profile.v1, profile.v0 + 3.0))
+        # the tightest curve must suit the speed the maneuver starts at, also when slowing down into a gap
+        self.radius = self.turning_radius(max(0.8 * profile.v0, min(profile.v1, profile.v0 + 3.0)))
         self.target = self.road.lanes[target_lane]
         self.corridor = corridor
         self.forecast = forecast
