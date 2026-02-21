@@ -40,6 +40,15 @@ class DrivingStyle:
     lateral_accel: float = 2.5
     gap_headway: float = 0.45
     gap_buffer: float = 2.0
+    # foresight; the defaults keep the calm, short-sighted behaviour
+    flow_lookahead: float = 90.0
+    flow_decel: float = 0.0
+    anticipate_decel: float = 0.0
+    exit_lead: float = 0.0
+    plan_horizon_time: float = 4.0
+    # purposeful lane changes: overtake a specific slower vehicle, and do not undo a change without a new reason
+    overtake_focus: bool = False
+    undo_block: float = 0.0
 
 
 CALM = DrivingStyle()
@@ -52,6 +61,11 @@ SPORTY = DrivingStyle(
     lateral_accel=3.5,
     gap_headway=0.3,
     gap_buffer=1.5,
+    anticipate_decel=1.2,
+    exit_lead=1.3,
+    plan_horizon_time=5.0,
+    overtake_focus=True,
+    undo_block=6.0,
 )
 
 
@@ -77,6 +91,7 @@ class Telemetry:
     acc: AccDebug
     gap: Gap | None
     v_desired: float
+    focus: int | None = None
 
 
 class Agent:
@@ -101,6 +116,7 @@ class Agent:
             plan_margin=style.plan_margin,
             keep_margin=style.keep_margin,
             lateral_accel=style.lateral_accel,
+            horizon_time=style.plan_horizon_time,
         )
         self.planner = RRTStar(road, params, planner, seed)
         self.stanley = StanleyController(params)
@@ -126,11 +142,18 @@ class Agent:
         self.profile = SpeedProfile(route.cruise_speed, route.cruise_speed)
         self.commit_until = 0.0
         self.committed: int | None = None
+        self._speed = 0.0
+        self.focus: int | None = None
+        self.committed_reason = "overtake"
+        self.origin: int | None = None
+        self.left_lane: int | None = None
+        self.left_at = -np.inf
 
     def act(self, time: float, ego: BicycleState, vehicles: list[SeenVehicle], dt: float):
         road = self.road
         forecast = Forecast(road, vehicles)
         (s,), (d,) = road.frenet(np.array([ego.x, ego.y]))
+        self._speed = ego.v
         found = road.lane_at(s, d)
         if found is not None:
             self.lane = found.id
@@ -153,6 +176,8 @@ class Agent:
                     self._plan(time, ego, SpeedProfile(ego.v, min(v_goal, v_desired + 3.0)), forecast)
         if self.behavior == Behavior.CHANGE_LANE:
             v_desired = float(self.profile.speed_at(time - self.last_plan_time))
+        elif self.style.anticipate_decel > 0.0:
+            v_desired = min(v_desired, self.anticipated_speed(s, forecast))
         ddelta, stanley_debug = self.stanley.command(ego, dt)
         acc, acc_debug = self.acc.command(
             ego, road, self.stanley.path, stanley_debug.index, forecast, v_desired, self._stop_distance(s)
@@ -170,6 +195,7 @@ class Agent:
             acc=acc_debug,
             gap=self.gap if self.behavior == Behavior.SEEK_GAP else None,
             v_desired=v_desired,
+            focus=self.focus if self.behavior != Behavior.KEEP_LANE else None,
         )
         return Command(acc, ddelta), telemetry
 
@@ -180,8 +206,9 @@ class Agent:
             s_ref = max(s, target.s_start + target.taper_in)
             side = int(np.sign(float(target.center(s_ref)) - float(road.lanes[lane_id].center(s_ref))))
             nb = road.neighbor(lane_id, s, side)
-            if nb is not None and float(nb.width(s + 10.0)) > 0.9 * nb.width_nominal:
-                return nb.id, "exit route"
+            ahead = max(10.0, self.style.exit_lead * self._speed)
+            if nb is not None and float(nb.width(s + ahead)) > 0.9 * nb.width_nominal:
+                return nb.id, "prepare exit"
             return lane_id, "wait for exit lane"
 
         blocked = self.blocked_distance(s, lane_id, forecast)
@@ -200,14 +227,22 @@ class Agent:
         if time < self.commit_until:
             sides = [road.neighbor(lane_id, s, side) for side in (-1, 1)]
             if any(nb is not None and nb.id == self.committed for nb in sides):
-                return self.committed, "overtake"
+                return self.committed, self.committed_reason
+        self.focus = None
         if not self.route.binding(s) and time >= self.cooldown_until:
             v_here = self.lane_flow(s, lane_id, forecast)
             if v_here < self.route.cruise_speed - self.overtake_margin:
+                jammed = v_here < 6.0
+                focus = self.limiting_vehicle(s, lane_id, forecast) if self.style.overtake_focus else None
+                if self.style.overtake_focus and focus is None and not jammed:
+                    return lane_id, "cruise"
                 best, best_v = lane_id, v_here + self.overtake_margin
                 for side in (1, -1):
                     nb = road.neighbor(lane_id, s, side)
                     if nb is None or nb.kind != "main" or np.isfinite(self.blocked_distance(s, nb.id, forecast)):
+                        continue
+                    undo = nb.id == self.left_lane and time - self.left_at < self.style.undo_block
+                    if undo and not jammed:
                         continue
                     v_nb = self.lane_flow(s, nb.id, forecast)
                     far = road.neighbor(nb.id, s, side)
@@ -217,8 +252,24 @@ class Agent:
                         best, best_v = nb.id, v_nb
                 if best != lane_id:
                     self.committed, self.commit_until = best, time + 4.0
-                    return best, "overtake"
+                    if jammed:
+                        self.committed_reason = "escape jam"
+                    elif focus is not None:
+                        self.committed_reason = f"overtake {focus[1]}"
+                        self.focus = focus[0]
+                    else:
+                        self.committed_reason = "overtake"
+                    return best, self.committed_reason
         return lane_id, "cruise"
+
+    def limiting_vehicle(self, s: float, lane_id: int, forecast: Forecast) -> tuple[int, str] | None:
+        """The slower vehicle ahead that holds the ego back in its lane, if there is one."""
+        idx = forecast.in_lane(self.road, lane_id, (s + 2.0, s + min(self.style.flow_lookahead, 90.0)))
+        idx = idx[forecast.vs[idx] < self.route.cruise_speed - 2.0]
+        if len(idx) == 0:
+            return None
+        k = idx[np.argmin(forecast.s0[idx])]
+        return forecast.vehicles[k].id, "truck" if forecast.length[k] > 8.0 else "car"
 
     def blocked_distance(self, s: float, lane_id: int, forecast: Forecast) -> float:
         lane = self.road.lanes[lane_id]
@@ -233,14 +284,36 @@ class Agent:
                 dist = min(dist, s_k - s)
         return dist
 
-    def lane_flow(self, s: float, lane_id: int, forecast: Forecast, lookahead: float = 90.0) -> float:
+    def lane_flow(self, s: float, lane_id: int, forecast: Forecast) -> float:
         """Speed the ego could hold in a lane: leaders slow it down more the closer they are."""
         cruise = self.route.cruise_speed
-        idx = forecast.in_lane(self.road, lane_id, (s + 2.0, s + lookahead))
+        idx = forecast.in_lane(self.road, lane_id, (s + 2.0, s + self.style.flow_lookahead))
         if len(idx) == 0:
             return cruise
+        if self.style.flow_decel > 0.0:
+            return float(min(cruise, self._reachable(s, idx, forecast, self.style.flow_decel).min()))
         reachable = forecast.vs[idx] + 0.2 * np.maximum(forecast.s0[idx] - s - 25.0, 0.0)
         return float(min(cruise, reachable.min()))
+
+    def _reachable(self, s: float, idx: np.ndarray, forecast: Forecast, decel: float) -> np.ndarray:
+        """Speed the ego may have now and still settle in behind each vehicle braking at `decel`."""
+        vs = np.maximum(forecast.vs[idx], 0.0)
+        room = forecast.s0[idx] - s - (forecast.length[idx] + self.params.length) / 2 - 6.0 - self.acc.time_headway * vs
+        return np.sqrt(vs**2 + 2.0 * decel * np.maximum(room, 0.0))
+
+    def anticipated_speed(self, s: float, forecast: Forecast) -> float:
+        """Ease off early when every reachable lane slows down further ahead, e.g. the tail of a jam."""
+        best = 0.0
+        lanes = [self.lane] + [nb.id for side in (1, -1) if (nb := self.road.neighbor(self.lane, s, side)) is not None]
+        for lane_id in lanes:
+            idx = forecast.in_lane(self.road, lane_id, (s + 2.0, s + self.style.flow_lookahead))
+            v = (
+                self.route.cruise_speed
+                if len(idx) == 0
+                else self._reachable(s, idx, forecast, self.style.anticipate_decel).min()
+            )
+            best = max(best, float(v))
+        return best
 
     def gap_speed(self, s: float, lane_id: int, forecast: Forecast) -> tuple[float, Gap | None]:
         """Speed that aligns the ego with the most reachable gap in the target lane."""
@@ -294,6 +367,8 @@ class Agent:
         self.corridor = corridor
         self.profile = profile
         self.path_lane = None
+        if self.behavior != Behavior.CHANGE_LANE:
+            self.origin = self.lane
         self.behavior = Behavior.CHANGE_LANE
         return True
 
@@ -304,6 +379,7 @@ class Agent:
         aligned = abs(float(wrap_angle(ego.psi - lane_pose(target, s)[2]))) < 0.05
         if self.lane == self.target and (index >= self.maneuver_end - 3 or (centered and aligned)):
             self.behavior, self.reason = Behavior.KEEP_LANE, "lane change done"
+            self.left_lane, self.left_at, self.focus = self.origin, time, None
             self.cooldown_until = time + self.style.lane_change_cooldown
             self.target, self.commit_until = None, 0.0
             return
@@ -315,7 +391,6 @@ class Agent:
         if self.planner.path_is_clear(path, profile, self.corridor, forecast, duration, keep):
             return
         if self._plan(time, ego, profile, forecast):
-            self.reason = "replanned"
             return
         self.behavior, self.reason = Behavior.SEEK_GAP, "abort: gap closed"
         self.maneuver = None
