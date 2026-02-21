@@ -193,7 +193,7 @@ class TrafficModel:
             ds = 0.5 * (car.v + v_new) * dt / max(1.0 - float(self.road.kappa(car.s)) * car.d, 0.5)
             car.v = v_new
             car.s += ds
-            if car.target_lane is not None:
+            if car.target_lane is not None and not (car.lc_progress < 0.7 and self._alongside(car, bodies)):
                 car.lc_progress += max(ds, 0.8 * dt) / car.lc_length
                 if car.lc_progress >= 1.0:
                     car.lane, car.target_lane = car.target_lane, None
@@ -202,6 +202,15 @@ class TrafficModel:
                 car.finished = True
                 continue
             self._update_pose(car)
+
+    def _alongside(self, car: TrafficCar, bodies: list[Body]) -> bool:
+        """Someone is level with us in the lane we are moving into: hold the lateral move until they have passed."""
+        for b in bodies:
+            if b.id == car.id or not self.occupies(b, car.target_lane):
+                continue
+            if abs(b.s - car.s) < (b.length + car.length) / 2 + 2.0:
+                return True
+        return False
 
     def _start_slowdown(self, time: float, ego: Body):
         """A sudden slowdown ahead: every car in a stretch in front of the ego brakes to a crawl, then drives on."""
