@@ -204,7 +204,7 @@ def curvy_overtake(seed: int = 5) -> Scenario:
 
 
 def overtake_exit(
-    seed: int = 28,
+    seed: int = 29,
     gap: float = 1.0,
     zipper: float = 0.5,
     jam_at: float = 10.0,
