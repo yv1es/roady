@@ -72,10 +72,11 @@ def camera_track(scenario: Scenario, frames: list[Frame], tau: float = 1.2):
     for i in range(1, len(d)):
         a = 1.0 - np.exp(-(t[i] - t[i - 1]) / tau)
         d_smooth[i] = d_smooth[i - 1] + a * (d[i] - d_smooth[i - 1])
-    heading = np.unwrap(np.array([f.ego.psi for f in frames]))
+    # follow the road, not the ego: a slow lane change in a jam can point the car well off the road direction
+    center, heading = road.world(s, d_smooth)
+    heading = np.unwrap(heading)
     k = max(int(1.0 / max(t[1] - t[0], 1e-3)), 1) if len(t) > 1 else 1
     heading = np.convolve(np.pad(heading, k, mode="edge"), np.ones(2 * k + 1) / (2 * k + 1), mode="valid")
-    center, _ = road.world(s, d_smooth)
     return center, heading, s
 
 
@@ -368,6 +369,30 @@ class Renderer:
         if bodies:
             ax.add_collection(PolyCollection(bodies, facecolors=colors, edgecolors="#0b0f14", linewidths=0.8, zorder=8))
             ax.add_collection(PolyCollection(roofs, facecolors=roof_colors, edgecolors="none", zorder=9))
+        focus = next((c for c in f.cars if c.id == f.telemetry.focus), None)
+        if focus is not None and self.view.overlays == "full":
+            ring = T(_place(car_shape(focus.length + 1.6, focus.width + 1.2), focus.x, focus.y, focus.psi))
+            ax.add_collection(
+                PolyCollection(
+                    [ring],
+                    facecolors="none",
+                    edgecolors=PALETTE["candidate"],
+                    linewidths=2.0,
+                    linestyles="--",
+                    zorder=9,
+                )
+            )
+            top = ring[np.argmax(ring[:, 1])]
+            ax.text(
+                top[0],
+                top[1] + 0.8,
+                f"{focus.v * 3.6:.0f} km/h",
+                color=PALETTE["candidate"],
+                fontsize=10.5,
+                ha="center",
+                va="bottom",
+                zorder=12,
+            )
         ego = f.ego
         p = car_shape(4.6, 1.9)
         glow = T(_place(car_shape(5.6, 2.9), ego.x, ego.y, ego.psi))
@@ -488,7 +513,16 @@ class Renderer:
             ha="center",
             va="center",
         )
-        hud.text(px + 186, py + ph - 105, tel.reason, color=PALETTE["muted"], fontsize=12, va="center")
+        purposeful = tel.reason.startswith(("overtake", "escape", "prepare", "stopped", "lane ends", "wait"))
+        hud.text(
+            px + 186,
+            py + ph - 105,
+            tel.reason.upper() if purposeful else tel.reason,
+            color=sc_col if purposeful else PALETTE["muted"],
+            fontsize=12.5 if purposeful else 12,
+            weight="bold" if purposeful else "normal",
+            va="center",
+        )
         acc = tel.acc
         gap = f"{acc.gap:5.1f} m" if np.isfinite(acc.gap) else "  free"
         rows = [
