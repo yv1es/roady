@@ -78,6 +78,7 @@ class TrafficModel:
     make_car: object = None
     slowdown: tuple[float, float, float, float] | None = None
     slowdown_decel: float = 4.5
+    inflow_start: dict[int, float] = field(default_factory=dict)
 
     def __post_init__(self):
         for car in self.cars:
@@ -90,7 +91,9 @@ class TrafficModel:
         self._update_pose(car)
         self.cars.append(car)
 
-    def maintain(self, ego_s: float, behind: float = 170.0, ahead: float = 210.0, forget: float = 260.0):
+    def maintain(
+        self, ego_s: float, time: float = 0.0, behind: float = 170.0, ahead: float = 210.0, forget: float = 260.0
+    ):
         """Keep the neighbourhood of the ego populated: spawn out of view, forget cars far behind."""
         for car in self.active():
             if car.s < ego_s - forget:
@@ -99,6 +102,8 @@ class TrafficModel:
             return
         cars = self.active()
         for lane_id, (speed, spacing) in self.inflow.items():
+            if time < self.inflow_start.get(lane_id, 0.0):
+                continue
             lane = self.road.lanes[lane_id]
             for s_spawn in (ego_s - behind, ego_s + ahead):
                 if not lane.active(s_spawn, lane.width_nominal * 0.95) or s_spawn > lane.usable_end - 250.0:

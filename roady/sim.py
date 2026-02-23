@@ -34,6 +34,7 @@ class Scenario:
     view_width: float = 64.0
     slowdown: tuple[float, float, float, float] | None = None
     playback: tuple[tuple[float, float], ...] = ()
+    inflow_start: dict[int, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,7 @@ class Simulation:
             inflow=scenario.inflow,
             make_car=scenario.make_car,
             slowdown=scenario.slowdown,
+            inflow_start=scenario.inflow_start,
         )
         self.agent = Agent(
             road, self.params, scenario.route, scenario.planner, seed=scenario.seed, style=scenario.style
@@ -165,7 +167,7 @@ class Simulation:
 
             self.traffic.step(self.dt, self.time, body)
             if len(frames) % 15 == 0:
-                self.traffic.maintain(s)
+                self.traffic.maintain(s, self.time)
             self.ego = step_bicycle(self.ego, cmd, self.params, self.dt)
             self.time += self.dt
             speeds.append(self.ego.v)
