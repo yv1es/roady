@@ -49,6 +49,12 @@ class DrivingStyle:
     # purposeful lane changes: overtake a specific slower vehicle, and do not undo a change without a new reason
     overtake_focus: bool = False
     undo_block: float = 0.0
+    # lane discipline: overtake on the left, move back right when that lane lets you keep your speed
+    overtake_left_only: bool = False
+    keep_right: bool = False
+    # gap choice looks this far ahead, exit lane changes are spaced at least this far apart
+    gap_preview: float = 0.0
+    exit_interval: float = 0.0
 
 
 CALM = DrivingStyle()
@@ -66,6 +72,10 @@ SPORTY = DrivingStyle(
     plan_horizon_time=5.0,
     overtake_focus=True,
     undo_block=6.0,
+    overtake_left_only=True,
+    keep_right=True,
+    gap_preview=1.5,
+    exit_interval=2.0,
 )
 
 
@@ -91,7 +101,6 @@ class Telemetry:
     acc: AccDebug
     gap: Gap | None
     v_desired: float
-    focus: int | None = None
 
 
 class Agent:
@@ -143,7 +152,6 @@ class Agent:
         self.commit_until = 0.0
         self.committed: int | None = None
         self._speed = 0.0
-        self.focus: int | None = None
         self.committed_reason = "overtake"
         self.origin: int | None = None
         self.left_lane: int | None = None
@@ -195,7 +203,6 @@ class Agent:
             acc=acc_debug,
             gap=self.gap if self.behavior == Behavior.SEEK_GAP else None,
             v_desired=v_desired,
-            focus=self.focus if self.behavior != Behavior.KEEP_LANE else None,
         )
         return Command(acc, ddelta), telemetry
 
@@ -207,7 +214,8 @@ class Agent:
             side = int(np.sign(float(target.center(s_ref)) - float(road.lanes[lane_id].center(s_ref))))
             nb = road.neighbor(lane_id, s, side)
             ahead = max(10.0, self.style.exit_lead * self._speed)
-            if nb is not None and float(nb.width(s + ahead)) > 0.9 * nb.width_nominal:
+            spaced = time - self.left_at >= self.style.exit_interval
+            if nb is not None and float(nb.width(s + ahead)) > 0.9 * nb.width_nominal and spaced:
                 return nb.id, "prepare exit"
             return lane_id, "wait for exit lane"
 
@@ -228,7 +236,20 @@ class Agent:
             sides = [road.neighbor(lane_id, s, side) for side in (-1, 1)]
             if any(nb is not None and nb.id == self.committed for nb in sides):
                 return self.committed, self.committed_reason
-        self.focus = None
+        if self.style.keep_right and not self.route.binding(s) and time >= self.cooldown_until:
+            right = road.neighbor(lane_id, s, -1)
+            if (
+                right is not None
+                and right.kind == "main"
+                and not np.isfinite(self.blocked_distance(s, right.id, forecast))
+            ):
+                v_here = self.lane_flow(s, lane_id, forecast)
+                v_right = self.lane_flow(s, right.id, forecast)
+                beside = forecast.in_lane(road, right.id, (s - 12.0 - 0.6 * self._speed, s + 12.0))
+                if len(beside) == 0 and v_right >= v_here - 0.3 and v_right >= self.route.cruise_speed - 3.0:
+                    self.committed, self.commit_until = right.id, time + 4.0
+                    self.committed_reason = "keep right"
+                    return right.id, "keep right"
         if not self.route.binding(s) and time >= self.cooldown_until:
             v_here = self.lane_flow(s, lane_id, forecast)
             if v_here < self.route.cruise_speed - self.overtake_margin:
@@ -237,7 +258,8 @@ class Agent:
                 if self.style.overtake_focus and focus is None and not jammed:
                     return lane_id, "cruise"
                 best, best_v = lane_id, v_here + self.overtake_margin
-                for side in (1, -1):
+                sides = (1,) if self.style.overtake_left_only and not jammed else (1, -1)
+                for side in sides:
                     nb = road.neighbor(lane_id, s, side)
                     if nb is None or nb.kind != "main" or np.isfinite(self.blocked_distance(s, nb.id, forecast)):
                         continue
@@ -256,7 +278,6 @@ class Agent:
                         self.committed_reason = "escape jam"
                     elif focus is not None:
                         self.committed_reason = f"overtake {focus[1]}"
-                        self.focus = focus[0]
                     else:
                         self.committed_reason = "overtake"
                     return best, self.committed_reason
@@ -332,7 +353,8 @@ class Agent:
             lo = sr + lr / 2 + self.params.length / 2 + buffer
             hi = sf - lf / 2 - self.params.length / 2 - buffer
             aim = float(np.clip(s, lo, hi))
-            cost = abs(aim - s)
+            # how far off the gap will be in a moment, given how fast it moves relative to the ego
+            cost = abs(aim - s + (speed - self._speed) * self.style.gap_preview)
             if cost < best_cost:
                 best_cost, best = cost, Gap(lane_id, sr + lr / 2, sf - lf / 2, speed)
                 best_aim = aim
@@ -379,7 +401,7 @@ class Agent:
         aligned = abs(float(wrap_angle(ego.psi - lane_pose(target, s)[2]))) < 0.05
         if self.lane == self.target and (index >= self.maneuver_end - 3 or (centered and aligned)):
             self.behavior, self.reason = Behavior.KEEP_LANE, "lane change done"
-            self.left_lane, self.left_at, self.focus = self.origin, time, None
+            self.left_lane, self.left_at = self.origin, time
             self.cooldown_until = time + self.style.lane_change_cooldown
             self.target, self.commit_until = None, 0.0
             return

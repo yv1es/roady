@@ -48,6 +48,7 @@ class View:
     ego_screen_x: float = 0.18
     px: tuple[int, int] = (1920, 1080)
     overlays: str = "full"
+    headline: bool = False
 
     @property
     def height_m(self) -> float:
@@ -369,30 +370,6 @@ class Renderer:
         if bodies:
             ax.add_collection(PolyCollection(bodies, facecolors=colors, edgecolors="#0b0f14", linewidths=0.8, zorder=8))
             ax.add_collection(PolyCollection(roofs, facecolors=roof_colors, edgecolors="none", zorder=9))
-        focus = next((c for c in f.cars if c.id == f.telemetry.focus), None)
-        if focus is not None and self.view.overlays == "full":
-            ring = T(_place(car_shape(focus.length + 1.6, focus.width + 1.2), focus.x, focus.y, focus.psi))
-            ax.add_collection(
-                PolyCollection(
-                    [ring],
-                    facecolors="none",
-                    edgecolors=PALETTE["candidate"],
-                    linewidths=2.0,
-                    linestyles="--",
-                    zorder=9,
-                )
-            )
-            top = ring[np.argmax(ring[:, 1])]
-            ax.text(
-                top[0],
-                top[1] + 0.8,
-                f"{focus.v * 3.6:.0f} km/h",
-                color=PALETTE["candidate"],
-                fontsize=10.5,
-                ha="center",
-                va="bottom",
-                zorder=12,
-            )
         ego = f.ego
         p = car_shape(4.6, 1.9)
         glow = T(_place(car_shape(5.6, 2.9), ego.x, ego.y, ego.psi))
@@ -474,8 +451,9 @@ class Renderer:
         tel = f.telemetry
         sc = self.scenario
         mono = "DejaVu Sans Mono"
-        hud.text(48, h - 58, sc.title, color=PALETTE["text"], fontsize=26, weight="bold", va="center")
-        hud.text(48, h - 100, sc.subtitle, color=PALETTE["muted"], fontsize=15, va="center")
+        if self.view.headline:
+            hud.text(48, h - 58, sc.title, color=PALETTE["text"], fontsize=26, weight="bold", va="center")
+            hud.text(48, h - 100, sc.subtitle, color=PALETTE["muted"], fontsize=15, va="center")
 
         px, py, pw, ph = w - 410, h - 300, 362, 252
         hud.add_patch(plt.Rectangle((px, py), pw, ph, color=PALETTE["panel"], alpha=0.82, lw=0))
@@ -511,16 +489,6 @@ class Renderer:
             fontsize=12.5,
             weight="bold",
             ha="center",
-            va="center",
-        )
-        purposeful = tel.reason.startswith(("overtake", "escape", "prepare", "stopped", "lane ends", "wait"))
-        hud.text(
-            px + 186,
-            py + ph - 105,
-            tel.reason.upper() if purposeful else tel.reason,
-            color=sc_col if purposeful else PALETTE["muted"],
-            fontsize=12.5 if purposeful else 12,
-            weight="bold" if purposeful else "normal",
             va="center",
         )
         acc = tel.acc
