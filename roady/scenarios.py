@@ -205,22 +205,22 @@ def curvy_overtake(seed: int = 5) -> Scenario:
 
 def overtake_exit(
     seed: int = 29,
-    gap: float = 1.0,
     zipper: float = 0.5,
-    jam_at: float = 10.0,
-    hold: float = 7.0,
-    jam_ahead: tuple[float, float] = (45.0, 140.0),
-    exit_s: float = 640.0,
-    exit_from: float = 220.0,
+    jam_at: float = 23.0,
+    hold: float = 6.0,
+    jam_ahead: tuple[float, float] = (40.0, 190.0),
+    exit_s: float = 1000.0,
+    exit_from: float = 300.0,
+    t2_s: float = 330.0,
 ) -> Scenario:
-    """Dense five-lane traffic that is slower than the ego in every lane, a sudden short jam, then an exit."""
+    """Two slow vehicles to overtake in a busy five-lane highway, a sudden short jam, then an exit on the right."""
     lanes = [main_lane(i) for i in range(5)]
     lanes.append(
         Lane(
             id=10,
-            offset=[(0.0, -0.5 * W), (exit_s + 120.0, -0.5 * W), (exit_s + 250.0, -26.0)],
+            offset=[(0.0, -0.5 * W), (exit_s + 260.0, -0.5 * W), (exit_s + 360.0, -26.0)],
             s_start=exit_s,
-            s_end=exit_s + 320.0,
+            s_end=exit_s + 410.0,
             taper_in=50.0,
             kind="exit",
         )
@@ -230,56 +230,59 @@ def overtake_exit(
     # nobody yields at speed; in the crawl of the jam some drivers let one car in (zipper merge)
     t = TrafficBuilder(seed, courtesy=zipper, yield_below=5.0)
     rng = t.rng
-    fast = dict(threshold=0.1, politeness=0.0, T=0.8, a_max=2.6, b_safe=4.5)
-    lane_v0 = (19.0, 21.0, 22.5, 24.0, 25.5)
+    stay = dict(threshold=4.0, politeness=0.0)
+    lane_v0 = (19.0, 20.5, 24.0, 25.5, 27.0)
 
     def vehicle(lane, s, v=None, register=True):
-        """Slow trucks and slow cars, mid-speed cars per lane, and faster cars that weave (all slower than the ego)."""
+        """Slow trucks keep right, cars hold their lane at the lane speed."""
         r = rng.random()
-        if lane <= 1 and r < 0.3:
-            v0, truck, drv = rng.uniform(18.0, 21.0), True, dict(threshold=4.0, politeness=0.0)
-        elif r < 0.45:
-            v0, truck, drv = rng.uniform(17.0, 20.0), False, dict(threshold=0.5, politeness=0.1)
-        elif r < 0.7:
-            v0, truck, drv = rng.uniform(26.5, 29.0), False, fast
+        if lane <= 1 and r < 0.35:
+            v0, truck, drv = rng.uniform(18.0, 20.5), True, stay
         else:
-            v0, truck, drv = lane_v0[lane] + rng.uniform(-1.5, 1.5), False, dict(threshold=0.3, politeness=0.05)
-        v = v0 * rng.uniform(0.9, 1.0) if v is None else v
+            v0, truck, drv = lane_v0[lane] + rng.uniform(-1.0, 1.0), False, stay
+        v = v0 * rng.uniform(0.95, 1.0) if v is None else v
         return t.car(lane, s, v, v0=v0, truck=truck, register=register, **drv)
 
+    # the stage around the ego: a slow truck ahead in its lane, a faster car just behind on the left,
+    # and a second slow vehicle further on; the ego's lane and the overtaking lane are otherwise clear
+    ego_s = 60.0
+    t.car(2, 170.0, 20.0, v0=20.0, truck=True, **stay)
+    t.car(3, ego_s - 3.0, 33.0, v0=33.0, **stay)
+    t.car(2, t2_s, 19.0, v0=19.0, **stay)
     for lane in range(5):
         pos = rng.uniform(0.0, 20.0)
         while pos < 1350.0:
-            near_ego = lane == 3 and abs(pos - 60.0) < 30.0
-            if not near_ego and t.free(lane, pos, 16.0):
+            staged = lane in (2, 3) and pos < 760.0
+            if not staged and t.free(lane, pos, 16.0):
                 vehicle(lane, pos)
-            pos += rng.uniform(34.0, 48.0) * gap
+            pos += rng.uniform(32.0, 46.0)
 
     def spawn(lane, s, v):
         return vehicle(lane, s, register=False)
 
-    flows = {lane: (lane_v0[lane], 40.0 * gap) for lane in range(5)}
+    flows = {lane: (lane_v0[lane], 40.0) for lane in range(5)}
     return Scenario(
         name="overtake_exit",
-        title="Sporty: weave through dense traffic and a jam, then take the exit",
-        subtitle="Set speed 120 km/h, tight gaps, no courtesy at speed, a sudden jam before the exit",
+        title="Sporty: overtake, keep right, a sudden jam, then the exit",
+        subtitle="Set speed 120 km/h, tight gaps, no courtesy at speed",
         road=road,
         route=Route(cruise_speed=33.3, target_lane=10, target_from=exit_s - exit_from),
-        ego_lane=3,
-        ego_s=60.0,
+        ego_lane=2,
+        ego_s=ego_s,
         ego_v=28.0,
         cars=t.cars,
         inflow=flows,
+        inflow_start={2: jam_at - 8.0, 3: jam_at - 8.0},
         make_car=spawn,
         finish_s=exit_s + 80.0,
         finish_lane=10,
-        duration=50.0,
+        duration=60.0,
         seed=seed,
         style=SPORTY,
-        highlight=(1.5, 48.0),
+        highlight=(1.0, 60.0),
         view_width=120.0,
         slowdown=(jam_at, hold, *jam_ahead),
-        playback=((0.0, 1.75), (jam_at + 5.0, 1.0), (jam_at + 14.5, 1.75)),
+        playback=((0.0, 1.0), (7.0, 1.75), (12.5, 1.0), (16.0, 1.75), (20.0, 1.0), (jam_at + 12.0, 1.5)),
     )
 
 
