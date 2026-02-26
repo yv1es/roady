@@ -57,6 +57,8 @@ class DrivingStyle:
     exit_interval: float = 0.0
 
 
+LIMIT_DECEL = 1.5  # m/s^2, easing into a lower lane speed limit
+
 CALM = DrivingStyle()
 SPORTY = DrivingStyle(
     overtake_margin=0.5,
@@ -171,6 +173,11 @@ class Agent:
         if self.behavior == Behavior.CHANGE_LANE:
             self._supervise_change(time, ego, s, d, forecast)
         v_desired = min(self.route.cruise_speed, road.speed_limit)
+        here = road.lanes[self.lane]
+        if here.speed_limit is not None:
+            # slow down gently so the lane's own limit is met where it starts
+            ahead = max(0.0, here.limit_from - s)
+            v_desired = min(v_desired, float(np.sqrt(here.speed_limit**2 + 2.0 * LIMIT_DECEL * ahead)))
         if self.behavior in (Behavior.KEEP_LANE, Behavior.SEEK_GAP):
             self._follow_lane(self.lane)
             desired, self.reason = self.desired_lane(time, s, self.lane, forecast)

@@ -19,6 +19,8 @@ class Lane:
     dead_end: bool = False
     kind: str = "main"
     width_nominal: float = LANE_WIDTH
+    speed_limit: float | None = None  # lane-specific limit (an exit ramp), reached by limit_from
+    limit_from: float = -np.inf
     path: np.ndarray = field(default=None, repr=False)
 
     @property
