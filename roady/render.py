@@ -75,10 +75,31 @@ def camera_track(scenario: Scenario, frames: list[Frame], tau: float = 1.2):
         d_smooth[i] = d_smooth[i - 1] + a * (d[i] - d_smooth[i - 1])
     # follow the road, not the ego: a slow lane change in a jam can point the car well off the road direction
     center, heading = road.world(s, d_smooth)
+    # lateral middle of the carriageway a little ahead, relative to the camera, smoothed like the camera
+    mid_road = np.empty_like(d)
+    for j, si in enumerate(s):
+        sa = si + 20.0
+        # only the carriageway the camera is on, so a diverging ramp and the highway do not pull at each other
+        lanes = []
+        start = road.lane_at(sa, d_smooth[j]) or road.lane_at(si, d_smooth[j])
+        if start is not None and start.active(sa):
+            lanes = [start]
+            for side in (-1, 1):
+                nb = road.neighbor(start.id, sa, side)
+                while nb is not None and nb not in lanes:
+                    lanes.append(nb)
+                    nb = road.neighbor(nb.id, sa, side)
+        edges = [float(l.center(sa)) + h * float(l.width(sa)) / 2 for l in lanes for h in (-1, 1)]
+        mid_road[j] = 0.5 * (min(edges) + max(edges)) - d_smooth[j] if edges else 0.0
+    lift = np.empty_like(mid_road)
+    lift[0] = mid_road[0]
+    for i in range(1, len(d)):
+        a = 1.0 - np.exp(-(t[i] - t[i - 1]) / (2 * tau))
+        lift[i] = lift[i - 1] + a * (mid_road[i] - lift[i - 1])
     heading = np.unwrap(heading)
     k = max(int(1.0 / max(t[1] - t[0], 1e-3)), 1) if len(t) > 1 else 1
     heading = np.convolve(np.pad(heading, k, mode="edge"), np.ones(2 * k + 1) / (2 * k + 1), mode="valid")
-    return center, heading, s
+    return center, heading, s, lift
 
 
 class RoadArt:
@@ -155,7 +176,7 @@ class Renderer:
         self.outcome = outcome
         self.view = view
         self.art = RoadArt(scenario)
-        self.cam_center, self.cam_heading, self.cam_s = camera_track(scenario, frames)
+        self.cam_center, self.cam_heading, self.cam_s, self.cam_lift = camera_track(scenario, frames)
         w, h = view.px
         self.fig = plt.figure(figsize=(w / 100, h / 100), dpi=100, facecolor=PALETTE["bg"])
         self.ax = self.fig.add_axes([0, 0, 1, 1])
@@ -239,7 +260,9 @@ class Renderer:
         ego_local = _to_camera(np.array([f.ego.x, f.ego.y]), self.cam_center[i], self.cam_heading[i])
         xmin = ego_local[0] - v.ego_screen_x * v.width_m
         ax.set_xlim(xmin, xmin + v.width_m)
-        ax.set_ylim(-v.height_m / 2, v.height_m / 2)
+        # centre the carriageway in the band between the minimap and the HUD panel, keeping the ego well inside
+        yc = float(np.clip(self.cam_lift[i] + 0.03 * v.height_m, -0.22 * v.height_m, 0.22 * v.height_m))
+        ax.set_ylim(yc - v.height_m / 2, yc + v.height_m / 2)
         center, heading = self.cam_center[i], self.cam_heading[i]
 
         def T(points):
@@ -541,15 +564,14 @@ class Renderer:
             family=mono,
         )
 
-        if self.outcome is not None and i >= len(self.frames) - 1 - 45:
+        # a successful run speaks for itself; only a failure gets a banner at the end
+        if self.outcome is not None and not self.outcome.success and i >= len(self.frames) - 1 - 45:
             alpha = min(1.0, (i - (len(self.frames) - 46)) / 15)
-            ok = self.outcome.success
-            msg = "goal reached" if ok else self.outcome.status
             hud.text(
                 w / 2,
                 h - 150,
-                msg.upper(),
-                color=PALETTE["gap"] if ok else PALETTE["ray_warn"],
+                self.outcome.status.upper(),
+                color=PALETTE["ray_warn"],
                 fontsize=30,
                 weight="bold",
                 ha="center",
