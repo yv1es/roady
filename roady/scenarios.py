@@ -206,28 +206,27 @@ def curvy_overtake(seed: int = 5) -> Scenario:
 def overtake_exit(
     seed: int = 29,
     zipper: float = 0.5,
-    jam_at: float = 23.0,
-    hold: float = 6.0,
-    jam_ahead: tuple[float, float] = (40.0, 190.0),
-    exit_s: float = 1000.0,
-    exit_from: float = 300.0,
-    t2_s: float = 330.0,
+    exit_s: float = 440.0,
+    exit_from: float = 110.0,
+    exit_cars: tuple = ((1, 114.0, 22.0), (1, 260.0, 25.0), (0, 200.0, 21.0)),
 ) -> Scenario:
-    """Two slow vehicles to overtake in a busy five-lane highway, a sudden short jam, then an exit on the right."""
+    """A slow truck to overtake in a busy five-lane highway, then an exit on the right that leaves the highway."""
     lanes = [main_lane(i) for i in range(5)]
     lanes.append(
         Lane(
             id=10,
-            offset=[(0.0, -0.5 * W), (exit_s + 260.0, -0.5 * W), (exit_s + 360.0, -26.0)],
+            offset=[(0.0, -0.5 * W), (exit_s + 320.0, -0.5 * W), (exit_s + 440.0, -30.0)],
             s_start=exit_s,
-            s_end=exit_s + 410.0,
+            s_end=exit_s + 520.0,
             taper_in=50.0,
             kind="exit",
+            speed_limit=22.0,
+            limit_from=exit_s + 440.0,
         )
     )
     profile = [(100, 0.0), (80, 1 / 600), (200, 1 / 600), (100, -1 / 700), (160, -1 / 700), (80, 0.0), (700, 0.0)]
     road = Road(profile, lanes, 36.0)
-    # nobody yields at speed; in the crawl of the jam some drivers let one car in (zipper merge)
+    # nobody yields at speed
     t = TrafficBuilder(seed, courtesy=zipper, yield_below=5.0)
     rng = t.rng
     stay = dict(threshold=4.0, politeness=0.0)
@@ -243,19 +242,23 @@ def overtake_exit(
         v = v0 * rng.uniform(0.95, 1.0) if v is None else v
         return t.car(lane, s, v, v0=v0, truck=truck, register=register, **drv)
 
-    # the stage around the ego: a slow truck ahead in its lane, a faster car just behind on the left,
-    # and a second slow vehicle further on; the ego's lane and the overtaking lane are otherwise clear
+    # the stage around the ego: a slow truck ahead in its lane and a faster car just behind on the left;
+    # the ego's lane and the overtaking lane are otherwise clear
     ego_s = 60.0
-    t.car(2, 170.0, 20.0, v0=20.0, truck=True, **stay)
-    t.car(3, ego_s - 3.0, 33.0, v0=33.0, **stay)
-    t.car(2, t2_s, 19.0, v0=19.0, **stay)
+    t.car(2, 130.0, 20.0, v0=20.0, truck=True, **stay)
+    t.car(3, ego_s + 4.0, 30.0, v0=33.0, **stay)
     for lane in range(5):
         pos = rng.uniform(0.0, 20.0)
         while pos < 1350.0:
-            staged = lane in (2, 3) and pos < 760.0
+            staged = lane in (2, 3) and pos < 420.0
             if not staged and t.free(lane, pos, 16.0):
-                vehicle(lane, pos)
+                # the two right lanes are staged on the exit approach; draw the car anyway to keep the rest of the scene
+                vehicle(lane, pos, register=not (lane <= 1 and 100.0 < pos < 900.0))
             pos += rng.uniform(32.0, 46.0)
+
+    # the exit approach: a gap in the second lane, and one last slow car in the right lane to pass before the exit
+    for lane, s0, v in exit_cars:
+        t.car(lane, s0, v, v0=v, **stay)
 
     def spawn(lane, s, v):
         return vehicle(lane, s, register=False)
@@ -263,7 +266,7 @@ def overtake_exit(
     flows = {lane: (lane_v0[lane], 40.0) for lane in range(5)}
     return Scenario(
         name="overtake_exit",
-        title="Sporty: overtake, keep right, a sudden jam, then the exit",
+        title="Sporty: overtake, keep right, then the exit",
         subtitle="Set speed 120 km/h, tight gaps, no courtesy at speed",
         road=road,
         route=Route(cruise_speed=33.3, target_lane=10, target_from=exit_s - exit_from),
@@ -272,17 +275,15 @@ def overtake_exit(
         ego_v=28.0,
         cars=t.cars,
         inflow=flows,
-        inflow_start={2: jam_at - 8.0, 3: jam_at - 8.0},
+        inflow_start={0: 30.0, 1: 30.0, 2: 10.0, 3: 10.0},
         make_car=spawn,
-        finish_s=exit_s + 80.0,
+        finish_s=exit_s + 400.0,
         finish_lane=10,
-        duration=60.0,
+        duration=40.0,
         seed=seed,
         style=SPORTY,
-        highlight=(1.0, 60.0),
+        highlight=(0.0, 40.0),
         view_width=120.0,
-        slowdown=(jam_at, hold, *jam_ahead),
-        playback=((0.0, 1.0), (7.0, 1.75), (12.5, 1.0), (16.0, 1.75), (20.0, 1.0), (jam_at + 12.0, 1.5)),
     )
 
 
